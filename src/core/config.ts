@@ -5,9 +5,10 @@
 import rules from '../../content/rules.json';
 import towers from '../../content/towers.json';
 import troops from '../../content/troops.json';
-import type { Config, Content, MapDef, Rules, TowerDef } from './types';
+import spirits from '../../content/spirits.json';
+import type { Config, Content, MapDef, Rules, SpiritDef, TowerDef } from './types';
 
-export const content: Content = { troops, towers: towers as Record<string, TowerDef> };
+export const content: Content = { troops, towers: towers as Record<string, TowerDef>, spirits: spirits as Record<string, SpiritDef> };
 export const gameRules: Rules = rules;
 
 /**

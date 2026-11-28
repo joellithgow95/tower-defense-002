@@ -4,6 +4,7 @@
  * The caller turns the start message's map and mode into a config (src/core/maps.ts), so this file needs no map files.
  */
 import { createBot } from '../core/bot';
+import { withSpirits } from '../core/sim';
 import { Match, fingerprint } from '../core/match';
 import type { Action, Config, GameEvent } from '../core/types';
 import { FINGERPRINT_EVERY, type ServerMessage, type Stamped } from './protocol';
@@ -17,11 +18,14 @@ export class Lockstep {
   private due = new Map<number, Action[]>();
   private bots;
 
-  constructor(start: Start, readonly config: Config) {
+  readonly config: Config;
+
+  constructor(start: Start, config: Config) {
     // Every browser must play the same map with the same players, or the matches drift apart.
     if (config.map.id !== start.map || config.teams.length !== start.humans.length) {
       throw new Error(`This room plays ${start.map} with ${start.humans.length} players, not ${config.map.id} with ${config.teams.length}.`);
     }
+    this.config = withSpirits(config, start.spirits);
     this.match = new Match(this.config);
     // Empty seats are bots. Every browser runs the same bots with the same seed, so their moves match too.
     this.bots = start.humans.flatMap((human, p) => (human ? [] : [createBot(p, start.seed + p)]));
