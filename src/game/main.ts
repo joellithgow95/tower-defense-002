@@ -7,7 +7,7 @@ import { createBot } from '../core/bot';
 import { content, isMode, modes } from '../core/config';
 import { type Choice, configFor, contentProblems, defaultChoice, mapFor, supports } from '../core/maps';
 import { Match, fingerprint } from '../core/match';
-import { CELL, TICKS_PER_SECOND, alive, checkBuild, defaultSpirits, enemies, inReach, players, withSpirits } from '../core/sim';
+import { CELL, TICKS_PER_SECOND, alive, checkBuild, defaultSpirits, enemies, inReach, players, withSpirits, withinReach } from '../core/sim';
 import spiritContent from '../../content/spirits.json';
 import type { Action, Config, GameEvent, Player, Refusal, SpiritDef, SpiritMode, State } from '../core/types';
 import { Lockstep } from '../net/lockstep';
@@ -85,7 +85,7 @@ let cursor: Cell = { x: 0, y: 0 };
 let owed = 0;
 type Dir = { x: number; y: number };
 /** `held` is the walking direction last sent for this seat. */
-type Seat = { target: Player; selected: string; cursor: Cell; held: Dir };
+type Seat = { target: Player; selected: string; cursor: Cell; held: Dir; holding: boolean };
 let seats: Seat[] = [];
 
 // Spirits. The match state is the truth; `spiritModes` is what this screen last asked for, so a quick
@@ -144,6 +144,9 @@ const reasons = (): Record<Refusal, string> => ({
   'out-of-reach': 'Walk closer, or fly as the wisp (Q): that is out of your spirit\'s reach.',
   'bad-move': 'That move is not allowed.',
   'cant-build-here': 'Nothing can be built there: not on rock, deep water, a causeway or a drowned tree.',
+  'no-machine': 'There is no wheel there to turn.',
+  'blocks-sluice': 'That would wall someone in when the sluice changes. Leave a route open both ways.',
+  holding: 'Let go of the wheel first.',
 });
 
 function say(text: string, seconds = 2.5) {
@@ -205,6 +208,7 @@ function show(next: Match, nextConfig: Config) {
       selected: kitOf(player).includes(firstTower) ? firstTower : kitOf(player)[0],
       cursor: { x: cell % width, y: Math.floor(cell / width) },
       held: { ...STILL },
+      holding: false,
     }));
   }
   spiritModes = match.state.spirits.map((sp) => sp.mode);
@@ -213,6 +217,7 @@ function show(next: Match, nextConfig: Config) {
   mouseWalk = null;
   mouseHeld = { ...STILL };
   sentHeld = { ...STILL };
+  holdingWheel = padHolding = wheelHinted = false;
   showKit();
   cursor = { x: home % width, y: Math.floor(home / width) };
   if (controllerActive) hover = cursor;
@@ -488,10 +493,46 @@ function walkBuildCell(p: Player, pointed: Cell | null): Cell {
   return pointed && inReach(match.state, config, p, cellIndex(pointed)) ? pointed : bodyCell(p);
 }
 
+/**
+ * Grab the nearest wheel in reach, pushing against an enemy already on it, with an ally, or else toward its other state.
+ * Out of reach (or flying), it still asks, so the core can say why not. Null on a map with no machines.
+ */
+function grabWheel(p: Player): Action | null {
+  const s = match.state, machines = config.map.machines ?? [];
+  if (!machines.length) return null;
+  const near = withinReach(s, config, p).find((r) => r.kind === 'machine');
+  if (!near || near.kind !== 'machine') return { type: 'hold', player: p, ...machines[0].at[0], way: 1 };
+  const i = near.machine;
+  const others = players(s).filter((q) => q !== p && s.spirits[q].hold?.machine === i);
+  const enemy = others.find((q) => enemies(s, p, q)), ally = others.find((q) => !enemies(s, p, q));
+  const way = enemy !== undefined ? -s.spirits[enemy].hold!.way : ally !== undefined ? s.spirits[ally].hold!.way : s.machines[i].open ? -1 : 1;
+  return { type: 'hold', player: p, x: near.cell % s.width, y: Math.floor(near.cell / s.width), way };
+}
+const letGo = (p: Player): Action => ({ type: 'hold', player: p, x: 0, y: 0, way: 0 });
+/** Whether this screen's own player is holding the hold key or button. */
+let holdingWheel = false, padHolding = false, wheelHinted = false;
+function startHold() {
+  if (me < 0 || paused || holdingWheel || !alive(match.state, me) || match.state.winner !== null) return;
+  const grab = grabWheel(me);
+  if (!grab) return;
+  holdingWheel = true;
+  act(grab);
+  // Holding stops the body, so a walking key still down counts as new once you let go.
+  sentHeld = { ...STILL };
+}
+function endHold() {
+  if (!holdingWheel) return;
+  holdingWheel = false;
+  act(letGo(me));
+  syncHeld();
+}
+
 /** Walk or fly. The body stops when the wisp takes off; the wisp sets off from where the body stands. */
 function toggleMode() {
   if (me < 0 || paused || !alive(match.state, me) || match.state.winner !== null) return;
   const next: SpiritMode = walking() ? 'cursor' : 'walk';
+  // Taking off lets go of the wheel (the core does too).
+  holdingWheel = padHolding = false;
   spiritModes[me] = next;
   act({ type: 'spirit-mode', player: me, mode: next });
   sentHeld = { ...STILL };
@@ -511,7 +552,8 @@ function heldNow(): Dir {
 
 /** Send your walking direction, only when it changes: a held key costs one action, not one per tick. */
 function syncHeld() {
-  if (me < 0 || !walking() || paused || !alive(match.state, me)) return;
+  // While the hold key is down the body stays at the wheel; walking starts again when you let go.
+  if (me < 0 || !walking() || paused || !alive(match.state, me) || holdingWheel) return;
   const held = heldNow();
   if (held.x === sentHeld.x && held.y === sentHeld.y) return;
   sentHeld = held;
@@ -520,6 +562,7 @@ function syncHeld() {
 
 /** Let go of everything, so a missed key-up can't leave a spirit walking on its own. */
 function stopWalking() {
+  endHold();
   keysDown.clear();
   padHeld = { ...STILL };
   mouseWalk = null;
@@ -530,6 +573,8 @@ function stopWalking() {
   seats.forEach((seat, player) => {
     if (seat.held.x || seat.held.y) queued.push({ type: 'spirit-move', player, x: 0, y: 0 });
     seat.held = { ...STILL };
+    if (seat.holding) queued.push(letGo(player));
+    seat.holding = false;
   });
 }
 /** Offline only: an online match can't pause for one player. */
@@ -636,6 +681,7 @@ addEventListener('keydown', (e) => {
     syncHeld();
     return;
   }
+  if (key === 'f' && !e.repeat) startHold();
   if (key === 'q' && !e.repeat) toggleMode();
   if (key === 'e' && !e.repeat && walking() && !paused) act({ type: 'build', player: me, tower: selected, ...walkBuildCell(me, hover) });
   if (key === 'x') sell();
@@ -648,6 +694,7 @@ addEventListener('keydown', (e) => {
 });
 addEventListener('keyup', (e) => {
   const key = e.key.toLowerCase();
+  if (key === 'f') endHold();
   if (!keysDown.delete(key)) return;
   syncHeld();
 });
@@ -670,6 +717,17 @@ function react(events: GameEvent[], wasAlive: boolean) {
   view.show(events);
   const why = reasons();
   for (const e of events) if (e.type === 'refused' && human(e.action.player)) say(local ? `${name(e.action.player)} · ${why[e.reason]}` : why[e.reason]);
+  for (const e of events) {
+    if (e.type !== 'machine') continue;
+    const label = config.content.machines[config.map.machines![e.machine].kind].label;
+    say(e.open ? `The ${label.toLowerCase()} opens: the causeway is cut, and two fords rise from the channel.` : `The ${label.toLowerCase()} closes: the causeway runs straight across again.`, 4);
+  }
+  // The first time your body comes within reach of a wheel, say how to turn it.
+  const nearWheel = !local && me >= 0 && walking() && withinReach(match.state, config, me).some((r) => r.kind === 'machine');
+  if (nearWheel && !wheelHinted) {
+    wheelHinted = true;
+    say(`Hold F (or ${BUTTON_LABELS[soloProfile.bindings.hold]} on a controller) to turn the wheel. Other spirits at it push the other way.`, 5);
+  }
   if (!local && wasAlive && !alive(match.state, me)) say('Your castle has fallen! Your buildings are ruins now. Watch how it ends.', 6);
   if (match.state.winner !== null) say(winText(match.state.winner), 1e6);
 }
@@ -716,13 +774,14 @@ function readController(now: number) {
   const ended = match.state.winner !== null;
   const label = (button: number) => BUTTON_LABELS[button];
   const towerButtons = [bindings.previous, bindings.next].map(label).join(' · ');
+  const wheelHelp = config.map.machines?.length ? ` · ${label(bindings.hold)}  Hold wheel` : '';
   const pauseHelp = ` · ${label(bindings.pause)}  Menu`;
   const help = ended
     ? `${label(bindings.restart)}  ${net ? 'Lobby' : 'Play again'}`
     : paused
       ? `${label(bindings.pause)}  Resume · ${label(bindings.restart)}  Restart`
       : walking()
-        ? `Stick / D-pad  Walk · ${towerButtons}  Tower · ${label(bindings.build)}  Build here · ${label(bindings.mode)}  Fly · ${label(bindings.launch)}  Launch${pauseHelp}`
+        ? `Stick / D-pad  Walk · ${towerButtons}  Tower · ${label(bindings.build)}  Build here${wheelHelp} · ${label(bindings.mode)}  Fly · ${label(bindings.launch)}  Launch${pauseHelp}`
         : `Stick / D-pad  Fly · ${towerButtons}  Tower · ${label(bindings.build)}  Build or aim · ${label(bindings.sell)}  Sell · ${label(bindings.launch)}  Launch · ${label(bindings.mode)}  Walk${pauseHelp}`;
   const helpWithSettings = `${help} · View / Create  Settings`;
   if (controllerHelp.textContent !== helpWithSettings) controllerHelp.textContent = helpWithSettings;
@@ -732,6 +791,8 @@ function readController(now: number) {
     return;
   }
   const tower = Number(pressed(bindings.next)) - Number(pressed(bindings.previous));
+  // Holding a wheel lasts while the button is down.
+  if (padHolding && !input.down.includes(bindings.hold)) { padHolding = false; endHold(); }
   if (input.held.x !== padHeld.x || input.held.y !== padHeld.y) {
     padHeld = input.held;
     if (walking()) { controllerActive = true; syncHeld(); }
@@ -751,6 +812,7 @@ function readController(now: number) {
   if (paused || ended) return;
 
   if (pressed(bindings.mode)) toggleMode();
+  if (pressed(bindings.hold) && walking()) { startHold(); padHolding = holdingWheel; }
   if (input.move && !walking()) {
     const { width, height } = match.state;
     cursor = {
@@ -840,9 +902,16 @@ function readLocalControllers(now: number) {
       spiritModes[player] = next;
       queued.push({ type: 'spirit-mode', player, mode: next });
       seat.held = { ...STILL };
+      seat.holding = false;
       if (next === 'cursor') seat.cursor = bodyCell(player);
     }
-    if (walking(player)) {
+    // Holding a wheel lasts while the button is down; holding stops the body, so the stick counts afresh after.
+    if (seat.holding && !input.down.includes(bindings.hold)) { seat.holding = false; queued.push(letGo(player)); seat.held = { ...STILL }; }
+    if (pressed(bindings.hold) && walking(player) && !seat.holding) {
+      const grab = grabWheel(player);
+      if (grab) { seat.holding = true; queued.push(grab); seat.held = { ...STILL }; }
+    }
+    if (walking(player) && !seat.holding) {
       if (held.x !== seat.held.x || held.y !== seat.held.y) {
         seat.held = held;
         queued.push({ type: 'spirit-move', player, ...held });

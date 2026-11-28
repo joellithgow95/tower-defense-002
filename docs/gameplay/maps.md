@@ -22,6 +22,7 @@ How maps work today, how to add one, and what the next map, Drowned Woods, would
   | `modes` | The game modes it can be played as, e.g. `["ffa", "twoVsOne"]`. The modes and their teams are in `src/core/config.ts` |
   | `startingTowers` | Buildings each player starts with: `player`, tower `id`, `x`, `y` |
   | `rows` | The board, one string per row: one letter per cell from [`content/terrain.json`](../../content/terrain.json) (`.` ground, `#` rock, `,` shallows, `~` deep water, `=` causeway, `T` drowned tree) and `1`–`4` for each player's castle. See [terrain](terrain.md) |
+  | `machines` | Optional. Map machines such as the sluice: a `kind` from [`content/machines.json`](../../content/machines.json), the cells it is cranked from (`at`), and an `opened` layer the size of `rows`, with `-` for cells that don't change and a terrain letter for what a cell becomes when it opens. See [the sluice](sluice.md) |
 
 - The number of players is the number of castles, so a mode fits a map only if it has one player per castle. `2 v 2` needs four castles.
 - **Choosing a map.** The same menu, "Map · mode" (e.g. "Three Crowns · 2 v 1"), is used for solo play against bots, shared-screen play and the online lobby. It lists every map with each mode it supports. Solo play remembers your last choice.
@@ -67,6 +68,8 @@ Single letters keep `rows` easy to draw by hand. A per-map `legend` field could 
 - **Drawing:** water, shallows, causeways and trees in `src/game/models.ts`.
 
 ### Machinery: the sluice and the calling stone
+
+The sluice is now designed in [the sluice](sluice.md) (Joel approved 2026-11-28); the notes below are the earlier sketch.
 
 A sluice that "changes terrain for everyone when a player interacts with it" means terrain can change during a match. That is a bigger step than static terrain:
 

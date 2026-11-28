@@ -1,5 +1,5 @@
 /**
- * Rules, buildings, troops, terrain and game modes. Maps live in content/maps/ and are found by src/core/maps.ts.
+ * Rules, buildings, troops, terrain, machines and game modes. Maps live in content/maps/ and are found by src/core/maps.ts.
  * This file imports no maps, so the online server (worker/) can use the modes without them.
  */
 import rules from '../../content/rules.json';
@@ -7,9 +7,10 @@ import towers from '../../content/towers.json';
 import troops from '../../content/troops.json';
 import spirits from '../../content/spirits.json';
 import terrain from '../../content/terrain.json';
-import type { Config, Content, MapDef, Rules, SpiritDef, TerrainDef, TowerDef } from './types';
+import machines from '../../content/machines.json';
+import type { Config, Content, MachineDef, MapDef, Rules, SpiritDef, TerrainDef, TowerDef } from './types';
 
-export const content: Content = { troops, towers: towers as Record<string, TowerDef>, spirits: spirits as Record<string, SpiritDef>, terrain: terrain as Record<string, TerrainDef> };
+export const content: Content = { troops, towers: towers as Record<string, TowerDef>, spirits: spirits as Record<string, SpiritDef>, terrain: terrain as Record<string, TerrainDef>, machines: machines as Record<string, MachineDef> };
 export const gameRules: Rules = rules;
 
 /**

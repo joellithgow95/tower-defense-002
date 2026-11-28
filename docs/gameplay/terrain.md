@@ -63,7 +63,7 @@ The Drowned Woods board from [`map-events.md`](map-events.md), in these letters:
 ```
 
 `S` (sluice), `C` (calling stone) and `h` (habitat) are machines, not terrain kinds. Until their PRs land, the first map file draws them as terrain that already exists:
-- `SS` as `==`: causeway. The sluice is the only crossing over the channel, so the map must have a crossing that troops can walk and nobody can build on.
+- `SS` as `==`: causeway. The sluice is the only crossing over the channel, so the map must have a crossing that troops can walk and nobody can build on. [The sluice](sluice.md) keeps it that way: the gate cells stay `==` in `rows`, and the map's `machines` list says where the gate is.
 - `C` as `#`: a standing stone is rock until it can be rung.
 - `hh` as `,,`: spawning grounds are wet ground.
 
@@ -139,6 +139,7 @@ What the numbers mean:
 - **Changing terrain can wall someone in.** The build rule only looks at the board as it is now. A player could build until the only route left runs through shallows, then shut the sluice and flood them. Two ways to stop it:
   1. **Water holds back (recommended).** When a cell is about to become blocking, `setTerrain` makes the same route check a build does. If flooding that cell would cut a route, it stays shallows for now and tries again on the next change. It's always safe and costs one route check per flooding cell. The world can show it: water lapping at the edge of a cell it can't take.
   2. **Plan for the worst.** `checkBuild` treats every cell that could ever flood as already blocked. Players can't come to rely on ground that might flood, but it costs one extra route pass per build check (about 17 µs on Drowned Woods), and it refuses builds that look fine.
+- **For the sluice** (two states), [the sluice](sluice.md#3-flooding-and-routes) checks every build against both states, and keeps "water holds back" as the safety net.
 - **Map rule of thumb:** keep one route between every pair of castles that never floods and can't be built on, as the Drowned Woods causeway does. Then neither rule ever has to act.
 
 ## 4. Replay format
@@ -218,7 +219,7 @@ The smallest slice that lets the board be played. **Built** on `joellithgow95/te
 
 | PR | What it adds | What it needs from the core |
 |---|---|---|
-| 2. Sluice (hold) | Hold the wheel to open or close it. Open drains the shallows next to it to ground (faster troops); closed floods them to deep water, and towers standing there become islands. Both spirits at the wheel make a tug-of-war | `setTerrain` and the `terrain` event. A `machines` list in `State` (kind, cell, whole-number progress, open or closed). A hold action that sets a state rather than toggling, like `spirit-mode`: `{ type: 'hold', player, x, y, on: true/false }`, accepted only within reach. Walking away or switching to fly ends the hold. `withinReach()` gains a `machine` kind. Which cells drain is written in the map file, e.g. a second layer of rows. Then the "water holds back" rule. The `S` letter (a walkable, unbuildable gate-bridge). A replay version bump |
+| 2. Sluice (hold). Designed in [the sluice](sluice.md), approved by Joel 2026-11-28 | Hold the wheel to open or close it. Closed, the gate carries the causeway; open, the gate cuts it and two fords surface, so troops wade buildable shallows. Spirits at the wheel make a tug-of-war. (An earlier plan here drained or flooded the shallows; measured, that moved no troop) | `setTerrain` and the `terrain` event. A `machines` list in the map file with an `opened` layer, and machine state in `State`. A `hold` action with a direction, `{ type: 'hold', player, x, y, way }`, accepted only within reach. `withinReach()` gains a `machine` kind. Every build checked against both gate states, with "water holds back" as the safety net. No `S` letter: the gate cells stay causeway in `rows`. A replay version bump |
 | 3. Calling stone | Ring it for a pulse that briefly pulls troops toward it. Long cooldown. Capturable | The machine list and hold action from PR 2 (ringing is a short hold). A cooldown counter. A way to pull troops: either a temporary goal for troops within a radius, or a short-lived cost discount on the cells around the stone. The second keeps "one route finder" true. The `C` letter blocks like rock. A stone glow the view can draw from the cooldown |
 | 4. Carry objects | A sluice key, then perhaps a lantern. Pick up, take somewhere, drop | An `items` list in `State` (lying on a cell, or carried by a player). Pick-up and drop actions within reach. A slower walk while carrying. Drop rules from the [carry notes](map-events.md#carry-on-this-map-the-sluice-key-agent-suggestion): an enemy body touching the carrier makes it drop, using squared distances like reach. A key dropped in deep water drifts home after some ticks. The sluice checks for the key |
 | 5. Rising water | The late-game clock: ground turns to shallows, shallows to deep, toward the causeway | A whole-number gauge in `State`, filled by time and moved by the sluice, with thresholds in content. A flood order written in the map file, e.g. rows of digits 1 to 9 giving the stage at which each cell floods, so no randomness is needed. `setTerrain` with the "water holds back" rule. The water marks on posts are drawn from the gauge |
@@ -227,14 +228,14 @@ The smallest slice that lets the board be played. **Built** on `joellithgow95/te
 
 ## 7. Open questions for Joel
 
-1. ~~Can you build on shallows?~~ **Yes** (Joel, 2026-11-28). What follows from it: the sluice's "drain to buildable peat" in [map events](map-events.md) no longer opens land, so opening it only speeds troops up. Is that enough of a payoff, or should drained ground give something else? And should a tower standing in shallows ever be weaker or dearer? (Not in PR 1.)
+1. ~~Can you build on shallows?~~ **Yes** (Joel, 2026-11-28). What follows from it: the sluice's "drain to buildable peat" in [map events](map-events.md) no longer opens land, so opening it only speeds troops up. ~~Is that enough of a payoff, or should drained ground give something else?~~ Answered by [the sluice](sluice.md) (Joel approved 2026-11-28): opening cuts the causeway and opens fords instead. And should a tower standing in shallows ever be weaker or dearer? (Not in PR 1.)
 2. **Does slow terrain change damage?** `design.md` says swamp "takes more damage". Should troops in shallows take more damage, or only move slower? Slower already means more shots, so this plan leaves damage alone for now.
 3. **The speeds:** shallows at 50% and the causeway at 125% are guesses. Should the causeway be faster than ground at all, or just a lane that can't be blocked?
 4. **The walking body:** the same `speedPercent` as troops (50% in shallows, 125% on the causeway), or its own numbers? Later the Mire might wade faster (the affinity idea in [spirits](spirits.md)).
 5. **Letters:** `,` for shallows and `~` for deep water, as in Joel's sketch? Or `:` for shallows, if `,` and `.` look too alike in map files?
 6. **Ground versus peat:** one `ground` kind drawn as peat on wetland maps, or a separate `peat` kind that can be told apart in the rules later?
-7. **Flooding a route:** "water holds back" (recommended), or "plan for the worst" at build time?
+7. **Flooding a route:** "water holds back" (recommended), or "plan for the worst" at build time? For the sluice's two states, [the sluice](sluice.md#3-flooding-and-routes) recommends checking builds against both, because "water holds back" alone lets two archers jam it.
 8. **Towers on flooded ground:** stand on as islands (this plan), or are they destroyed or sold for a refund?
 9. **Replay versions:** a version bump for each machinery PR, or batch them into one release?
 10. **Four players:** the Drowned Woods board is for two. Should PR 1 also draw a four-player wetland, or wait?
-11. **Causeway as a lane:** in PR 1 troops always take the causeway, and only the ground at its two ends can be mazed. Is that the feel Joel wants for Drowned Woods? If not: let towers be built on the causeway except at the sluice (the sluice alone keeps the route open), shorten it, or make it slower so the wade is sometimes quicker.
+11. **Causeway as a lane:** in PR 1 troops always take the causeway, and only the ground at its two ends can be mazed. Is that the feel Joel wants for Drowned Woods? If not: let towers be built on the causeway except at the sluice (the sluice alone keeps the route open), shorten it, or make it slower so the wade is sometimes quicker. [The sluice](sluice.md) proposes another answer: opening the sluice cuts the causeway at the channel, so troops wade to a ford through buildable shallows.

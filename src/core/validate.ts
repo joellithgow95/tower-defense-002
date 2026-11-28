@@ -1,6 +1,6 @@
 /** Plain-English checks for the files in content/, so a typo says what to fix. */
 import { MAP_ID, isMode, modes } from './config';
-import { blockedCells, cellCosts, distances, nextStep } from './grid';
+import { blockedCells, cellCosts, distances, nextStep, terrainWith } from './grid';
 import { MAX_PLAYERS, castleCells, createMatch, enemies, spiritIds } from './sim';
 import type { Config, MapDef } from './types';
 
@@ -50,6 +50,8 @@ export function problems(config: Config): string[] {
     if (!t.label) out.push(`${where}: give it a "label", the name players see.`);
     if (typeof t.letter !== 'string' || [...t.letter].length !== 1 || /[0-9]/.test(t.letter)) {
       out.push(`${where}: "letter" must be one character that isn't a digit (digits are castles), like ",". It is ${JSON.stringify(t.letter)}.`);
+    } else if (t.letter === '-') {
+      out.push(`${where}: "-" means "no change" in a machine's "opened" layer, so it can't be a terrain letter.`);
     } else if (letters.has(t.letter)) {
       out.push(`${where}: its letter "${t.letter}" is already used by ${letters.get(t.letter)}. Give each kind its own letter.`);
     } else letters.set(t.letter, id);
@@ -61,6 +63,11 @@ export function problems(config: Config): string[] {
     if (t.troops === false && t.speedPercent !== undefined) out.push(`${where}: troops can't cross it, so remove "speedPercent".`);
   }
   if (!content.terrain.ground) out.push('content/terrain.json: there must be a "ground" kind: castles stand on it.');
+  for (const [id, m] of Object.entries(content.machines ?? {})) {
+    const where = `content/machines.json → ${id}`;
+    if (!m.label) out.push(`${where}: give it a "label", the name players see.`);
+    whole(where, m, ['crankTicks', 'slipTicks', 'settleTicks']);
+  }
 
   whole('content/rules.json', rules, ['startingGold', 'goldPerIncome', 'incomeTicks', 'baseHealth', 'refundPercent', 'demolishTicks', 'buildRadius', 'launchGapTicks']);
   if (!Number.isInteger(rules.castleNoBuildRadius) || rules.castleNoBuildRadius < 0) {
@@ -101,20 +108,83 @@ export function problems(config: Config): string[] {
     }
   }
 
-  // Every castle needs a route to every enemy castle over the map's own terrain and starting buildings.
-  // Only checked once the rest is right, because it builds the match.
+  out.push(...machineProblems(config, letters));
+
+  // Every castle needs a route to every enemy castle over the map's own terrain and starting buildings,
+  // and again with each machine open. Only checked once the rest is right, because it builds the match.
   if (!out.length) {
     const s = createMatch(config);
-    const blocked = blockedCells(s, config), cost = cellCosts(s, config);
-    for (let q = 0; q < castles; q++) {
-      const d = distances(s, s.bases[q], blocked, cost);
-      for (let p = 0; p < q; p++) {
-        if (enemies(s, p, q) && nextStep(s, s.bases[p], s.bases[q], d, cost) === null) {
-          out.push(`${where}: castle ${p + 1} has no route to castle ${q + 1}. Leave a path of terrain troops can cross (like ground, shallows or causeway) between them.`);
+    const boards = [{ when: '', terrain: s.terrain }, ...(map.machines ?? []).map((m, i) => ({
+      when: `when the ${content.machines[m.kind].label.toLowerCase()} is open, `, terrain: terrainWith(s, config, i, true),
+    }))];
+    for (const { when, terrain } of boards) {
+      const board = { ...s, terrain };
+      const blocked = blockedCells(board, config), cost = cellCosts(board, config);
+      for (let q = 0; q < castles; q++) {
+        const d = distances(board, s.bases[q], blocked, cost);
+        for (let p = 0; p < q; p++) {
+          if (enemies(s, p, q) && nextStep(board, s.bases[p], s.bases[q], d, cost) === null) {
+            out.push(`${where}: ${when}castle ${p + 1} has no route to castle ${q + 1}. Leave a path of terrain troops can cross (like ground, shallows or causeway) between them.`);
+          }
         }
       }
     }
   }
+  return out;
+}
+
+/** A map's machines: their kind, their cells and their "opened" layer. `letters` maps each terrain letter to its kind. */
+function machineProblems(config: Config, letters: Map<string, string>): string[] {
+  const { content, map } = config;
+  const out: string[] = [];
+  const where = mapWhere(map);
+  if (map.machines === undefined) return out;
+  if (!Array.isArray(map.machines)) return [`${where}: "machines" must be a list, like [{ "kind": "sluice", "at": [...], "opened": [...] }].`];
+  const height = map.rows.length, width = map.rows[0]?.length ?? 0;
+  const castles = new Set(castleCells(map.rows));
+  const owner = new Map<number, number>();
+  const walkable = (ch: string | undefined) => ch !== undefined && (/[1-9]/.test(ch) || content.terrain[letters.get(ch) ?? '']?.troops === true);
+  map.machines.forEach((m, i) => {
+    const what = `${where}: machine ${i + 1}`;
+    if (!m || typeof m.kind !== 'string' || !content.machines[m.kind]) {
+      out.push(`${what} is a ${JSON.stringify(m?.kind)}, but there is no machine called that in content/machines.json. The machines are ${Object.keys(content.machines).map((k) => `"${k}"`).join(', ')}.`);
+      return;
+    }
+    const at = Array.isArray(m.at) ? m.at : [];
+    const onBoard = (c: { x: number; y: number }) => Number.isInteger(c?.x) && Number.isInteger(c?.y) && c.x >= 0 && c.y >= 0 && c.x < width && c.y < height;
+    if (!at.length || !at.every(onBoard)) {
+      out.push(`${what} needs at least one cell in "at", each one on the board, like { "x": 10, "y": 5 }.`);
+      return;
+    }
+    const layer = m.opened;
+    if (!Array.isArray(layer) || layer.length !== height || layer.some((r) => typeof r !== 'string' || r.length !== width)) {
+      out.push(`${what}'s "opened" layer must have ${height} rows of ${width} letters, like "rows".`);
+      return;
+    }
+    const flat = layer.join(''), rows = map.rows.join('');
+    const unknown = [...new Set([...flat].filter((ch) => ch !== '-' && !letters.has(ch)))];
+    if (unknown.length) {
+      out.push(`${what}'s "opened" layer has ${unknown.map((ch) => JSON.stringify(ch)).join(', ')}, which ${unknown.length > 1 ? "aren't terrain letters" : "isn't a terrain letter"}. Use "-" for cells that don't change.`);
+      return;
+    }
+    let changes = 0;
+    const opened = [...rows].map((ch, cell) => (flat[cell] === '-' ? ch : flat[cell]));
+    [...flat].forEach((ch, cell) => {
+      if (ch === '-') return;
+      changes++;
+      const x = cell % width, y = Math.floor(cell / width);
+      if (castles.has(cell)) out.push(`${what}'s "opened" layer changes x ${x}, y ${y}, which is castle ${rows[cell]}. Castles never change.`);
+      const tower = map.startingTowers.find((t) => t.x === x && t.y === y);
+      if (tower) out.push(`${what}'s "opened" layer changes x ${x}, y ${y}, where a starting ${tower.id} stands.`);
+      if (owner.has(cell)) out.push(`${where}: machines ${owner.get(cell)! + 1} and ${i + 1} both change x ${x}, y ${y}. A cell may belong to one machine.`);
+      else owner.set(cell, i);
+    });
+    if (!changes) out.push(`${what} changes no cells; mark at least one in "opened" with the terrain letter it becomes.`);
+    // A walking spirit must be able to stand on or next to one of its cells, open and closed.
+    const near = (board: string[]) => at.some(({ x, y }) => [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]].some(([dx, dy]) =>
+      x + dx >= 0 && x + dx < width && y + dy >= 0 && y + dy < height && walkable(board[(y + dy) * width + x + dx])));
+    if (!near([...rows]) || !near(opened)) out.push(`${what} can't be reached: put one of its "at" cells on or next to terrain a spirit can walk on, both closed and open.`);
+  });
   return out;
 }
 

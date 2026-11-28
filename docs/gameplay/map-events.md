@@ -99,7 +99,7 @@ A two-player board from Joel (2026-11-28), 22 wide and 12 tall. Turning it half 
 - `T` drowned trees: blockers.
 - `1`, `2` castles.
 
-Each castle has a calling stone in its back corner and one habitat on its own side of the channel, so a spawning run crosses from one player's side to the other's. The causeway can't be built on, so the "every castle keeps a route" rule always holds through the sluice.
+Each castle has a calling stone in its back corner and one habitat on its own side of the channel, so a spawning run crosses from one player's side to the other's. The causeway can't be built on, so while the sluice is closed the "every castle keeps a route" rule always holds through it. When it is open, the route runs through the fords, and every build is checked against both states ([the sluice](sluice.md#3-flooding-and-routes)).
 
 **One correction to [maps.md](maps.md):** that page proposes the sluice as a cell nobody walks through. On this board the sluice is the only crossing, so the sluice cells must be walkable: the machine is a gate-bridge.
 
@@ -109,7 +109,7 @@ Each castle has a calling stone in its back corner and one habitat on its own si
 |---|---|---|
 | Seconds | **Calling stone** | Ring it with your body for a pulse that briefly pulls troops or wildlife toward it. Long cooldown |
 | Seconds to minutes | **Mist** | Hides troops. View only: the match underneath is unchanged |
-| About a minute | **Sluice** | Hold to crank it. **Open:** the shallows drain to peat and troops speed up (shallows are buildable too, so draining speeds troops rather than opening land; see [terrain](terrain.md)), but the habitats dry out and the wildlife gets angry. **Closed:** the shallows flood, so only the causeway crosses. Affects everyone |
+| About a minute | **Sluice** | Hold to crank it. **Closed** (the start): the gate carries the causeway over the channel, a fast lane. **Open:** the gate is wound up out of the road, the channel drops and two fords surface, so troops must wade the shallows, which can be built on. Affects everyone. Designed in [the sluice](sluice.md) (Joel approved 2026-11-28), which replaced an earlier sketch where opening drained the shallows and closing flooded them: measured, that changed no troop's route. Whether opening dries the habitats waits for the habitats design |
 | Every few minutes | **Spawning run** | Wildlife crosses from one habitat to the other. Walling off its run angers it |
 | Whole match | **Rising water** | Creeps up on its own. Opening the sluice slows it; forcing it shut speeds it up. It is the late-game clock |
 | Whole match | **Drowned trees rot** | Trees fall and open cells |

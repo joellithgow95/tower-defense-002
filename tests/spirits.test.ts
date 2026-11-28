@@ -228,7 +228,7 @@ describe('determinism', () => {
     expect([match.state.spirits[1].x, match.state.spirits[1].y]).not.toEqual([21 * CELL, 6 * CELL]);
     expect(match.state.towers.length).toBeGreaterThan(2);
     const replay = JSON.parse(JSON.stringify(match.replay()));
-    expect(replay.version).toBe(4);
+    expect(replay.version).toBe(5);
     expect(fingerprint(runReplay(replay))).toBe(fingerprint(match.state));
   });
   it('keeps every spirit position a whole number', () => {

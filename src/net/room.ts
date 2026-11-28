@@ -206,5 +206,9 @@ function cleanAction(a: Action, player: number): Action | null {
   if (a.type === 'spirit-mode') {
     return a.mode === 'walk' || a.mode === 'cursor' ? { type: 'spirit-mode', player, mode: a.mode } : null;
   }
+  if (a.type === 'hold') {
+    const x = int(a.x), y = int(a.y), way = int(a.way);
+    return x === null || y === null || way === null ? null : { type: 'hold', player, x, y, way: Math.sign(way) };
+  }
   return null;
 }

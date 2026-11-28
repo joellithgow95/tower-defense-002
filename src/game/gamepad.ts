@@ -52,6 +52,8 @@ export function createGamepadInput() {
       move: step ? move : undefined,
       held: heldDirection(pad, preferences.deadZone / 100),
       pressed,
+      /** Every button held down right now, for actions that last while a button is held (holding a wheel). */
+      down: buttons.flatMap((isDown, button) => (isDown ? [button] : [])),
     };
     previous = buttons;
     previousDirection = move;

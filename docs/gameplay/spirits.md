@@ -88,9 +88,9 @@ Movement details:
 
 `inReach()` in `src/core/sim.ts` measures from the body to a cell's centre, using squared distances like tower range. Today it gates walking builds.
 
-`withinReach()` lists what a walking spirit could act on, nearest first: your castle and buildings for now. It doesn't change anything and nothing acts on it yet. To add a sluice or a calling stone:
+`withinReach()` lists what a walking spirit could act on, nearest first: your castle, your buildings, and map machines (`kind: 'machine'`). The sluice is the first machine: its `hold` action, `{ type: 'hold', player, x, y, way }`, is accepted only while walking and within reach of one of its cells (see [the sluice](sluice.md)). A later machine, such as a calling stone, follows the same pattern:
 1. Add a new `kind` to the list.
-2. Give it its own action, for example `{ type: 'operate', player, x, y }`, which the core accepts only when the thing is in reach.
+2. Give it its own action, which the core accepts only when the thing is in reach.
 3. Bind it on the screen.
 
 ## Controls
@@ -99,6 +99,7 @@ Movement details:
 |---|---|---|
 | Walk | WASD or arrows (diagonals allowed). **Mouse:** hold the right button, or hold the left button on a cell out of reach, and the body walks toward the pointer until you let go | Left stick or D-pad, 8 directions |
 | Walk / fly | Q | B / Circle (rebindable `mode` binding) |
+| Hold a wheel (the sluice) | Hold F | Hold Y / Triangle (rebindable `hold` binding; it shares Y with restart, which only works while paused or after a match) |
 | Build while walking | Click a cell within reach (it lights up), or E builds on the pointed cell if in reach, else where you stand | A builds where you stand; LB/RB pick from your kit |
 | Build while flying | Click a cell on your land; 1, 2 pick from your kit | Move the cursor, A builds; LB/RB pick |
 | Sell | X sells the building under the mouse, in either mode | X / Square while flying |
@@ -115,7 +116,7 @@ Mouse walking turns the pointer's position into one of 8 directions on screen an
 
 ## Bots and the simulator
 
-Bots don't walk. A bot's body stays on its castle and its wisp flies to build anywhere on its land. It picks towers from its own spirit's kit. `npm run sim` runs unchanged.
+Bots don't walk unless they are keepers (`npm run sim -- --keeper`; see [the sluice](sluice.md)). A bot's body stays on its castle and its wisp flies to build anywhere on its land. It picks towers from its own spirit's kit. `npm run sim` runs unchanged.
 
 ## Ideas for later (Joel, 2026-11-28; not built)
 
