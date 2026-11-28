@@ -4,3 +4,4 @@ Exploratory material is not canon. Capture context, possibilities, questions and
 
 - [Second worldbuilding discussion](contested-lyth.md)
 - [Wisp and Mire visual language](spirit-visual-language.md)
+- [Drowned Woods terrain visual language](drowned-woods-visual-language.md)
