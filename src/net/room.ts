@@ -95,8 +95,12 @@ export class RoomCore {
       this.map = m.map;
       this.mode = m.mode;
       const size = modes[m.mode].teams.length;
-      const sitting = this.seats.filter((s) => s !== null);
-      this.seats = Array.from({ length: size }, (_, i) => sitting[i] ?? null);
+      const overflow = this.seats.slice(size).filter((seat) => seat !== null);
+      this.seats = Array.from({ length: size }, (_, i) => this.seats[i] ?? null);
+      for (const client of overflow) {
+        const free = this.seats.indexOf(null);
+        if (free >= 0) this.seats[free] = client;
+      }
       this.spirits = this.seatSpirits();
       this.broadcastRoom();
     } else if (m.t === 'spirit' && this.phase === 'lobby') {

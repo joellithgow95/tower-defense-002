@@ -121,6 +121,21 @@ describe('online play', () => {
     expect(fingerprint(a.state)).toBe(fingerprint(b.state));
   });
 
+  it('keeps existing seats on format changes and fills holes before dropping players', () => {
+    const room = new RoomCore(seeded(7));
+    const [a, b, c, d] = ['a', 'b', 'c', 'd'].map((id) => new FakeBrowser(id, room));
+    a.connect();
+    a.send({ t: 'setup', map: 'four-crossroads', mode: 'fourWay' });
+    b.connect(); c.connect(); d.connect();
+    b.send({ t: 'sit', seat: null });
+    a.send({ t: 'setup', map: 'four-crossroads', mode: 'twoVsTwo' });
+    for (const browser of [a, b, c, d]) browser.catchUp();
+    expect([a.seat, b.seat, c.seat, d.seat]).toEqual([0, null, 2, 3]);
+    a.send({ t: 'setup', map: 'rocky-pass', mode: 'duel' });
+    for (const browser of [a, b, c, d]) browser.catchUp();
+    expect([a.seat, b.seat, c.seat, d.seat]).toEqual([0, null, 1, null]);
+  });
+
   it('spots a desync from fingerprints', () => {
     const room = new RoomCore(seeded(4));
     const [a, b] = [new FakeBrowser('a', room), new FakeBrowser('b', room)];

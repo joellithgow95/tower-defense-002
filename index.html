@@ -13,18 +13,77 @@
     <div id="message" role="status"></div>
     <p id="controller-help" hidden></p>
   </header>
-  <section id="lobby" hidden>
-    <h2>Room <code id="room-code"></code></h2>
-    <p><button id="copy-link">Copy invite link</button> Anyone with the link can join or watch.</p>
-    <label>Your name <input id="name" autocomplete="nickname" /></label>
-    <label>Map <select id="room-mode"></select></label>
-    <ol id="seats"></ol>
-    <p id="watching"></p>
-    <p><button id="start">Start match</button> <span id="lobby-note"></span></p>
-  </section>
-  <footer>
+  <main id="menu" class="menu">
+    <section id="home" class="menu-panel" aria-labelledby="home-title">
+      <h1 id="home-title">Tower Defense</h1>
+      <div class="menu-actions">
+        <button id="quick-play" class="primary">Quick Play <small>Rocky Pass · 1 v 1</small></button>
+        <button id="custom">Custom Solo</button>
+        <button id="local">Local Multiplayer</button>
+        <button id="online">Online Multiplayer</button>
+        <button id="options">Settings</button>
+      </div>
+    </section>
+    <section id="setup" class="menu-panel" aria-labelledby="setup-title" hidden>
+      <h2 id="setup-title">Custom Solo</h2>
+      <label>Map <select id="map"></select></label>
+      <label>Format <select id="mode"></select></label>
+      <label id="solo-spirit">Your spirit <select id="spirit"></select></label>
+      <ol id="setup-seats" class="seats"></ol>
+      <p id="setup-note" role="status"></p>
+      <nav><button id="setup-start" class="primary">Start match</button><button data-back>Back</button></nav>
+    </section>
+    <section id="online-menu" class="menu-panel" aria-labelledby="online-title" hidden>
+      <h2 id="online-title">Online Multiplayer</h2>
+      <button id="host" class="primary">Host Game</button>
+      <form id="join-form">
+        <label for="invite">Room code or invite link</label>
+        <input id="invite" type="text" autocapitalize="none" autocomplete="off" required />
+        <button type="submit">Join Game</button>
+        <p id="join-error" role="status"></p>
+      </form>
+      <button data-back>Back</button>
+    </section>
+    <section id="lobby" class="menu-panel" aria-labelledby="lobby-title" hidden>
+      <h2 id="lobby-title">Room <code id="room-code"></code></h2>
+      <p id="room-status" role="status"></p>
+      <div id="room-controls" hidden>
+        <button id="copy-link">Copy Invite Link</button>
+        <label>Your name <input id="name" autocomplete="nickname" /></label>
+        <label>Map <select id="room-map"></select></label>
+        <label>Format <select id="room-mode"></select></label>
+        <ol id="seats" class="seats"></ol>
+        <p id="watching"></p>
+        <p id="lobby-note"></p>
+        <button id="start" class="primary">Start match</button>
+      </div>
+      <button id="leave-room" data-back>Leave room</button>
+    </section>
+    <section id="options-menu" class="menu-panel" aria-labelledby="options-title" hidden>
+      <h2 id="options-title">Settings</h2>
+      <button id="options-controller">Controller settings</button>
+      <div>
+        <h3>Keyboard and mouse</h3>
+        <p>Walk with WASD or the arrow keys. Press Q to switch between walking and flying, E to build within reach, and Space to launch troops. Click an enemy castle to aim or press T to cycle targets.</p>
+      </div>
+      <button data-back>Back</button>
+    </section>
+    <section id="match-menu" class="menu-panel" aria-labelledby="match-title" hidden>
+      <h2 id="match-title"></h2>
+      <p id="match-note"></p>
+      <nav>
+        <button id="resume" class="primary">Resume</button>
+        <button id="again">Play Again</button>
+        <button id="change-setup">Change Setup</button>
+        <button id="return-room">Back to Room</button>
+        <button id="match-report">Copy bug report</button>
+        <button id="match-home" data-back>Home</button>
+      </nav>
+    </section>
+  </main>
+  <footer id="game-controls" hidden>
     <nav id="cards"></nav>
-    <nav><select id="mode" aria-label="Map and game mode"></select><select id="spirit" aria-label="Your spirit"></select><button id="launch">Launch <kbd>Space</kbd></button><button id="sell">Sell <kbd>X</kbd></button><button id="pause">Pause <kbd>P</kbd></button><button id="restart">Restart <kbd>R</kbd></button><button id="controller-open">Controller settings</button><button id="report">Copy bug report</button><button id="local">Local multiplayer</button><button id="online">Play online</button></nav>
+    <nav><button id="launch">Launch <kbd>Space</kbd></button><button id="sell">Sell <kbd>X</kbd></button><button id="pause">Pause <kbd>P</kbd></button><button id="controller-open">Controller settings</button><button id="game-menu">Menu <kbd>Esc</kbd></button></nav>
   </footer>
   <dialog id="controller-settings" aria-labelledby="controller-title">
     <h2 id="controller-title">Controller settings</h2>
