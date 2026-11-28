@@ -114,6 +114,8 @@ Each castle has a calling stone in its back corner and one habitat on its own si
 | Whole match | **Rising water** | Creeps up on its own. Opening the sluice slows it; forcing it shut speeds it up. It is the late-game clock |
 | Whole match | **Drowned trees rot** | Trees fall and open cells |
 
+[The sluice](sluice.md) works the sluice row out in detail. It measures that draining or flooding the shallows changes no troop's route, and proposes instead that opening the sluice cuts the causeway and opens two fords.
+
 In Joel's terms:
 - The calling stones are **capturable**: they favour whoever rings them.
 - The sluice and the rising water are **map-wide**.
