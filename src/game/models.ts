@@ -251,3 +251,38 @@ export function terrainModel(kind: string, seed: number): THREE.Group | null {
   } else return null;
   return g;
 }
+
+// The sluice (docs/gameplay/sluice.md). A placeholder until the full art: a gate leaf that rises as the wheel turns,
+// and a capstan wheel at each end. The view moves the parts from the match state.
+const GATE_WOOD = 0x5a4532, PIER = 0x8b9187;
+
+/** The gate leaf: a timber slab `length` cells long and 1.3 tall, its bottom edge at y 0. */
+export function sluiceLeaf(length: number) {
+  const g = new THREE.Group();
+  part(g, box(0.16, 1.3, length - 0.04), GATE_WOOD, 0, 0.65, 0);
+  for (const y of [0.2, 0.65, 1.1]) part(g, box(0.2, 0.07, length), DEAD_WOOD, 0, y, 0);
+  return g;
+}
+
+/**
+ * A capstan wheel on a stone post. `spin` turns about the axle (x). `hands[p]` is a light in player p's colour,
+ * shown while that player holds the wheel.
+ */
+export function sluiceWheel() {
+  const g = new THREE.Group();
+  part(g, box(0.26, 0.5, 0.26), PIER, 0, 0.25, 0);
+  const spin = new THREE.Group();
+  spin.position.y = 0.62;
+  g.add(spin);
+  part(spin, tube(0.3, 0.3, 0.06, 8), WOOD, 0, 0, 0).rotation.z = Math.PI / 2;
+  for (let k = 0; k < 3; k++) part(spin, box(0.08, 0.68, 0.05), GATE_WOOD, 0, 0, 0).rotation.x = (k * Math.PI) / 3;
+  const hands = PLAYER_COLORS.map((color, p) => {
+    const light = new THREE.Mesh(geo('spirit-light', () => new THREE.OctahedronGeometry(1, 0)), new THREE.MeshBasicMaterial({ color }));
+    light.scale.setScalar(0.07);
+    light.position.set(0, 1.02, (p - 1.5) * 0.14);
+    light.visible = false;
+    g.add(light);
+    return light;
+  });
+  return { group: g, spin, hands };
+}

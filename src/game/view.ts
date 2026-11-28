@@ -5,7 +5,7 @@ import type { Config, GameEvent, Player, State } from '../core/types';
 
 /** A player this screen controls, and where its wisp is pointing (null while walking or idle). */
 export type LocalSpirit = { player: Player; wisp: { x: number; y: number } | null };
-import { PLAYER_COLORS, castleModel, rockModel, spiritModel, terrainModel, towerModel, troopModel } from './models';
+import { PLAYER_COLORS, castleModel, rockModel, sluiceLeaf, sluiceWheel, spiritModel, terrainModel, towerModel, troopModel } from './models';
 
 export function createView(canvas: HTMLCanvasElement) {
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: false });
@@ -52,6 +52,11 @@ export function createView(canvas: HTMLCanvasElement) {
   const landTints = PLAYER_COLORS.map((c) => tint(c, 0.2));
   const noBuildTint = tint(0x10141c, 0.35);
   let land: THREE.Mesh[][] = [], noBuild: THREE.Mesh[] = [], landKey = '';
+  // What each cell's terrain was drawn as, and its objects, so a cell that changes (the sluice) can be redrawn.
+  let drawnTerrain: number[] = [], cellObjects: THREE.Object3D[][] = [], terrainVersion = 0;
+  let drawCell: (cell: number, kind: number) => void = () => {};
+  type SluiceView = { leaf: THREE.Group; leafX: number; wheels: ReturnType<typeof sluiceWheel>[]; wheelCells: { x: number; y: number }[] };
+  let sluices: SluiceView[] = [];
 
   // World coordinates: the board is centred on the origin, x across and z down.
   const worldX = (cellX: number) => cellX - (size.width - 1) / 2;
@@ -98,18 +103,40 @@ export function createView(canvas: HTMLCanvasElement) {
       return mesh;
     };
     const kinds = Object.keys(cfg.content.terrain);
+    drawnTerrain = [];
+    cellObjects = [];
+    drawCell = (cell, k) => {
+      for (const o of cellObjects[cell] ?? []) board.remove(o);
+      const x = cell % state.width, y = Math.floor(cell / state.width), objects: THREE.Object3D[] = [];
+      const model = terrainModel(kinds[k], cell);
+      if (model) objects.push(model);
+      else {
+        const ground = new THREE.Mesh(tile, greens[(x + y) % 2]);
+        ground.position.y = -0.15;
+        ground.receiveShadow = true;
+        objects.push(ground);
+        if (kinds[k] === 'rock') objects.push(rockModel(cell));
+      }
+      for (const o of objects) { const y0 = o.position.y; place(o, cell); o.position.y = y0; board.add(o); }
+      cellObjects[cell] = objects;
+      drawnTerrain[cell] = k;
+    };
     state.terrain.forEach((k, cell) => {
-      const x = cell % state.width, y = Math.floor(cell / state.width);
       land.forEach((cells, p) => cells.push(overlay(landTints[p], cell, 0.004 * (p + 1))));
       noBuild.push(overlay(noBuildTint, cell, 0.004 * (land.length + 1)));
-      const model = terrainModel(kinds[k], cell);
-      if (model) { place(model, cell); board.add(model); return; }
-      const ground = new THREE.Mesh(tile, greens[(x + y) % 2]);
-      place(ground, cell);
-      ground.position.y = -0.15;
-      ground.receiveShadow = true;
-      board.add(ground);
-      if (kinds[k] === 'rock') { const r = rockModel(cell); place(r, cell); board.add(r); }
+      drawCell(cell, k);
+    });
+    // Each sluice: a gate leaf across its cells, and a wheel at two opposite corners, one facing each side.
+    sluices = (cfg.map.machines ?? []).map((m) => {
+      const xs = m.at.map((c) => c.x), ys = m.at.map((c) => c.y);
+      const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
+      const leaf = sluiceLeaf(maxY - minY + 1);
+      const leafX = worldX((minX + maxX) / 2);
+      leaf.position.set(leafX, 0, worldZ((minY + maxY) / 2));
+      board.add(leaf);
+      const wheelCells = [{ x: minX - 0.42, y: minY - 0.42 }, { x: maxX + 0.42, y: maxY + 0.42 }];
+      const wheels = wheelCells.map((c) => { const w = sluiceWheel(); w.group.position.set(worldX(c.x), 0, worldZ(c.y)); board.add(w.group); return w; });
+      return { leaf, leafX, wheels, wheelCells };
     });
     state.bases.forEach((cell, player) => { const c = castleModel(player); place(c, cell); board.add(c); });
     spirits = state.spirits.map((sp, player) => {
@@ -146,7 +173,7 @@ export function createView(canvas: HTMLCanvasElement) {
 
   /** Fallen players have no land. `me` sees the no-build rings round their own enemies' castles. */
   function drawLand(state: State, cfg: Config, me: Player | null) {
-    const key = me + '|' + state.towers.filter((t) => t.demolish === 0).map((t) => t.uid).join() + '|' + state.baseHealth.map((h) => h > 0).join();
+    const key = me + '|' + terrainVersion + '|' + state.towers.filter((t) => t.demolish === 0).map((t) => t.uid).join() + '|' + state.baseHealth.map((h) => h > 0).join();
     if (key === landKey) return;
     landKey = key;
     const kinds = Object.keys(cfg.content.terrain);
@@ -180,7 +207,39 @@ export function createView(canvas: HTMLCanvasElement) {
     });
   }
 
+  /** Redraw any cell whose terrain has changed. Compared with the state, not the events, so a catch-up can't miss one. */
+  function drawTerrain(state: State) {
+    let changed = false;
+    state.terrain.forEach((k, cell) => { if (drawnTerrain[cell] !== k) { drawCell(cell, k); changed = true; } });
+    if (changed) terrainVersion++;
+  }
+
+  /** The sluice shows its state in the world: the leaf's height is how far the wheel has turned. */
+  function drawSluices(state: State, cfg: Config) {
+    const now = performance.now();
+    sluices.forEach((v, i) => {
+      const m = state.machines[i], def = cfg.content.machines[cfg.map.machines![i].kind];
+      if (!m || !def) return;
+      const f = m.turn / (def.crankTicks * def.slipTicks);
+      // Closed, the leaf sinks just below the causeway planks; open, it stands clear of the water.
+      v.leaf.position.y = -1.36 + f * 1.4;
+      const ways = state.spirits.flatMap((sp, p) => (sp.hold?.machine === i && alive(state, p) ? [sp.hold.way] : []));
+      const contested = m.settle === 0 && ways.includes(1) && ways.includes(-1);
+      v.leaf.position.x = v.leafX + (contested ? Math.sin(now / 35) * 0.025 : 0);
+      for (const w of v.wheels) w.spin.rotation.x = f * Math.PI * 4 + (contested ? Math.sin(now / 35) * 0.08 : 0);
+      // A holder's light shows on the wheel nearer its body.
+      v.wheels.forEach((w, k) => w.hands.forEach((light, p) => {
+        const sp = state.spirits[p];
+        if (!sp || sp.hold?.machine !== i) { light.visible = false; return; }
+        const d = (c: { x: number; y: number }) => (c.x - sp.x / CELL) ** 2 + (c.y - sp.y / CELL) ** 2;
+        light.visible = d(v.wheelCells[k]) <= d(v.wheelCells[1 - k]);
+      }));
+    });
+  }
+
   function draw(state: State, cfg: Config, seconds: number, me: Player | null, locals: LocalSpirit[] = []) {
+    drawTerrain(state);
+    drawSluices(state, cfg);
     drawLand(state, cfg, me);
     drawSpirits(state, cfg, locals);
     const liveTowers = new Set(state.towers.map((t) => t.uid));
