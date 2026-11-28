@@ -88,7 +88,7 @@ function createKeeper(player: Player, seed: number) {
   const gap = () => (60 + (random() % 61)) * SECOND;
   let phase: 'idle' | 'out' | 'crank' | 'home' = 'idle';
   // The first trip comes early (10 to 30 seconds in), so even a short bot match sees the machine used.
-  let nextTrip = (10 + (random() % 21)) * SECOND, machine = -1, wasOpen = false, crankUntil = 0;
+  let nextTrip = (10 + (random() % 21)) * SECOND, machine = -1, wasOpen = false, crankUntil = 0, giveUpAt = 0;
   let sent = { x: 0, y: 0 };
 
   /** Which way to step toward the nearest goal cell, over cells the body can walk, or null if it is there. */
@@ -138,9 +138,12 @@ function createKeeper(player: Player, seed: number) {
       const far = (i: number) => Math.min(...machines[i].at.map(({ x, y }) => (x - hx) ** 2 + (y - hy) ** 2));
       machine = machines.map((_, i) => i).reduce((a, b) => (far(b) < far(a) ? b : a));
       phase = 'out';
+      giveUpAt = s.tick + 30 * SECOND;
       sent = { x: 0, y: 0 };
     }
     if (phase === 'out') {
+      // Can't get there (walled off by enemy buildings, say): go home and build instead.
+      if (s.tick >= giveUpAt) { phase = 'home'; return move({ x: 0, y: 0 }); }
       if (machineInReach(s, cfg, player, machine)) {
         phase = 'crank';
         wasOpen = s.machines[machine].open;
@@ -150,7 +153,8 @@ function createKeeper(player: Player, seed: number) {
         return walk([{ type: 'hold', player, x, y, way: wasOpen ? -1 : 1 }]);
       }
       const at = machines[machine].at.map(({ x, y }) => y * s.width + x);
-      const reach = spiritDef(s, cfg, player).reach * (CELL / 1000);
+      // Aim for a cell well inside reach, so stopping a little off its centre still reaches.
+      const reach = spiritDef(s, cfg, player).reach * (CELL / 1000) - CELL / 4;
       const reachFrom = (cell: number) => at.some((m) => inReachOfCell(s, cell, m, reach));
       return walk(move(steer(s, cfg, reachFrom) ?? { x: 0, y: 0 }));
     }
