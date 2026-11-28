@@ -43,6 +43,8 @@ A new **mode** (say, a 2 v 1 v 1) is a code change: add it to `modes` in `src/co
 
 Drowned Woods is planned as a wetland map with water, shallows, causeways and a sluice. Its board and events are sketched in [map events](map-events.md), and its place in the world in [Drowned Woods](../worldbuilding/locations/drowned-woods.md). Today the core knows only grass, rock and castles: `rock` is one `boolean[]` in `State`, and troops find their way by counting steps (`src/core/grid.ts`), so every open cell costs the same. Everything below is a proposal.
 
+The worked-out plan is in [terrain](terrain.md): it recommends the letters from Joel's sketch (`,` shallows, `~` deep water) over the ones in the table below, and sets out the core changes and the order of PRs.
+
 ### Proposed cell letters and rules
 
 | Terrain | Letter (proposal) | Walk | Build | Notes |
