@@ -13,13 +13,13 @@ this repo: other contributors can't load them.
 
 | Path | What |
 |---|---|
-| `content/` | Towers, troops, spirits, terrain, rules and maps as JSON. Most balance and map changes live only here |
+| `content/` | Towers, troops, spirits, terrain, machines, rules and maps as JSON. Most balance and map changes live only here |
 | `src/core/` | The game itself: no graphics, no browser. Strict rules below |
 | `src/game/` | Three.js drawing (`view.ts`), models (`models.ts`), controls (`main.ts`), HTML styles |
 | `tests/` | Vitest tests |
 | `src/net/` | Online play with no networking code: the message protocol, the room rules (`room.ts`) and lockstep (`lockstep.ts`). Same strict rules as `src/core/`, so tests can run it |
 | `worker/` | The Cloudflare Worker and Durable Object that host rooms; it only moves messages between browsers and `src/net/room.ts`. Deployed by `.github/workflows/deploy.yml` on merge to `main`; the hostname lives in `joellithgow95/jlithgow-ops` |
-| `scripts/` | Headless bot matches (`npm run sim`, `-- --map all` for every map) and bug report replay (`npm run replay`) |
+| `scripts/` | Headless bot matches (`npm run sim`, `-- --map all` for every map, `-- --keeper` for bots that crank map machines) and bug report replay (`npm run replay`) |
 | `docs/` | Plan, game design, creative vision, worldbuilding and decisions. Read [`docs/AGENTS.md`](docs/AGENTS.md) before editing there |
 | `.github/` | Issue forms, the PR template, and the `Check` workflow that runs `npm run check` on every PR |
 

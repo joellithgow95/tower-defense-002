@@ -7,7 +7,7 @@ updated: 2026-11-28
 ---
 # The sluice
 
-A design for the first map machine: the sluice on [Drowned Woods](../../content/maps/drowned-woods.json). It covers what the sluice does to the board, how spirits crank it, what happens to routes, how it looks, how it paces a match, what the core needs, and the smallest PR (pull request) that builds it. Joel approved the design on 2026-11-28 (below), and PR 2a builds it.
+A design for the first map machine: the sluice on [Drowned Woods](../../content/maps/drowned-woods.json). It covers what the sluice does to the board, how spirits crank it, what happens to routes, how it looks, how it paces a match, what the core needs, and the smallest PR (pull request) that builds it. Joel approved the design on 2026-11-28 (below), and PR 2a builds it on the `joellithgow95/sluice-design` branch.
 
 It builds on [terrain](terrain.md) (static terrain, PR 1, merged in #26), [map machinery and events](map-events.md) and [spirits](spirits.md).
 
@@ -33,6 +33,13 @@ Joel approved the gate and fords design and asked for it to be built. For the op
 | The north-ford tie | Two drowned trees are added at (14,2), (15,2) and (6,9), (7,9), so the two banks of each ford are mirror images (section 1) |
 
 Rising water, habitats, the sluice key and the full art are follow-ups, not part of PR 2a.
+
+### What PR 2a measured once built
+
+- **The crossing:** a Wisp soldier from castle 1 takes 647 ticks (10.8 s) closed and 1,149 ticks (19.15 s) open, through the north ford. The earlier figure of 19.1 s below was rounded down from the same number.
+- **Other maps play the same.** On 20 bot seeds of every mode, Rocky Pass, Three Crowns and Four Crossroads give the same winner, length and castle health as before. Their fingerprints change, because the state's shape did.
+- **Drowned Woods without keepers:** 17 of 20 seeds are the same. The other 3 come from the mirrored trees. The machine's own build rule moves one of them by 4 seconds.
+- **Drowned Woods with keepers** (`npm run sim -- 20 --map drowned-woods --keeper`): the gate changes 1 to 5 times in every game and stands open 36 to 157 seconds. Each castle wins 10. Bot matches are still far shorter than 6 to 12 minutes, so pacing needs playtests.
 
 ## The recommendation in one paragraph
 
