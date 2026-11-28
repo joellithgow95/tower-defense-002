@@ -43,14 +43,14 @@ A new **mode** (say, a 2 v 1 v 1) is a code change: add it to `modes` in `src/co
 
 Drowned Woods is planned as a wetland map with water, shallows, causeways and a sluice. Its board and events are sketched in [map events](map-events.md), and its place in the world in [Drowned Woods](../worldbuilding/locations/drowned-woods.md). Today the core knows only grass, rock and castles: `rock` is one `boolean[]` in `State`, and troops find their way by counting steps (`src/core/grid.ts`), so every open cell costs the same. Everything below is a proposal.
 
-The worked-out plan is in [terrain](terrain.md): it recommends the letters from Joel's sketch (`,` shallows, `~` deep water) over the ones in the table below, and sets out the core changes and the order of PRs.
+The worked-out plan is in [terrain](terrain.md): the kinds, the core changes and the order of PRs. The letters below follow it.
 
 ### Proposed cell letters and rules
 
-| Terrain | Letter (proposal) | Walk | Build | Notes |
+| Terrain | Letter | Walk | Build | Notes |
 |---|---|---|---|---|
-| Shallows | `~` | Yes, slowly | Yes? | Open question below |
-| Deep water | `w` | No | No | Like rock that towers can't stand on either |
+| Shallows | `,` | Yes, slowly | Yes (Joel, 2026-11-28) | |
+| Deep water | `~` | No | No | Like rock that towers can't stand on either |
 | Causeway | `=` | Yes, quickly | No | Keeps a fast lane open that no one can wall off |
 | Drowned tree | `T` | No | No | A blocker that looks different from rock |
 | Habitat | `h` | Yes | No? | Spawning grounds from the Alderfen sluice idea in [campaign missions](campaign-missions.md) |
@@ -77,7 +77,7 @@ A sluice that "changes terrain for everyone when a player interacts with it" mea
 ### Open questions
 
 - Settled by Joel on 2026-11-28: deep water blocks troops, shallows slow them (now in [`design.md`](../design.md)). Swamp is deferred until a map needs it; Joel thinks it is probably the same as shallows.
-- Can you build on shallows?
+- Settled by Joel on 2026-11-28: you can build on shallows.
 - Who may use the sluice: anyone, whoever has land next to it, or whoever holds it? Does it cost gold, and can it be used again (and how soon)?
 - Does a sluice change take effect at once or over a few seconds, so players can react?
 - Should habitat cells do anything in a versus match, or only in campaign missions?

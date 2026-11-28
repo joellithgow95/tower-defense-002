@@ -14,6 +14,7 @@ It builds on [maps](maps.md) (which proposed the first cell letters), [map machi
 ## Already decided (Joel, 2026-11-28)
 
 - Deep water blocks troops. Shallows slow them. This is in [`design.md`](../design.md).
+- **You can build on shallows** (Joel, 2026-11-28, answering the first open question below). Also in `design.md`.
 - Swamp waits until a map needs it. It is probably the same as shallows.
 - Matches last 6 to 12 minutes, never more than 15.
 - The UI is diegetic: state shows in the world, not in HUD bars.
@@ -26,7 +27,7 @@ It builds on [maps](maps.md) (which proposed the first cell letters), [map machi
 |---|---|---|---|---|---|
 | Ground `ground` | `.` | Walk, normal speed | Yes | Walks | Today's grass tiles. On Drowned Woods, dark peat-brown tiles (a look, not a different kind) |
 | Rock `rock` | `#` | Blocked | No | Blocked | Today's rock model, unchanged |
-| Shallows `shallows` | `,` | Walk at half speed | No (open question) | Walks at half speed | A pale blue-green water plane just below ground level, with a few reed spikes |
+| Shallows `shallows` | `,` | Walk at half speed | Yes (Joel, 2026-11-28) | Walks at half speed | A pale blue-green water plane just below ground level, with a few reed spikes |
 | Deep water `deep` | `~` | Blocked | No | Blocked | A darker, lower water plane with no reeds |
 | Causeway `causeway` | `=` | Walk at 125% speed | No | Walks at 125%, the same `speedPercent` as troops | A raised strip of planks or flat stones, a little above ground level |
 | Drowned tree `tree` | `T` | Blocked | No | Blocked | A grey, leafless trunk standing in a ring of water, so it can't be mistaken for rock |
@@ -37,13 +38,13 @@ It builds on [maps](maps.md) (which proposed the first cell letters), [map machi
 
 ### Letters: one set
 
-`maps.md` proposed `~` for shallows and `w` for deep water. Joel's sketch used `,` for shallows and `~` for deep water. **Recommendation: Joel's set.**
+An earlier draft of `maps.md` proposed `~` for shallows and `w` for deep water. Joel's sketch used `,` for shallows and `~` for deep water. **Recommendation: Joel's set**, which [maps](maps.md) and [map events](map-events.md) now use.
 
 - `~` reads as "water you can't wade" almost everywhere, which suits the kind that blocks.
 - It keeps every letter a punctuation mark or a capital, so letters for terrain are easy to tell from the digits used for castles.
 - The catch: `,` and `.` look alike in a long row. The content test can't catch a mix-up between two valid letters, so a new map should always be checked in the game. If that proves annoying, `:` is the fallback for shallows.
 
-The [`map-events.md`](map-events.md) board uses the `maps.md` letters. Here it is redrawn in the recommended set:
+The Drowned Woods board from [`map-events.md`](map-events.md), in these letters:
 
 ```
     0123456789012345678901
@@ -157,7 +158,7 @@ What changes:
 {
   "ground":   { "label": "Ground",       "letter": ".", "troops": true,  "speedPercent": 100, "build": true },
   "rock":     { "label": "Rock",         "letter": "#", "troops": false, "build": false },
-  "shallows": { "label": "Shallows",     "letter": ",", "troops": true,  "speedPercent": 50,  "build": false },
+  "shallows": { "label": "Shallows",     "letter": ",", "troops": true,  "speedPercent": 50,  "build": true },
   "deep":     { "label": "Deep water",   "letter": "~", "troops": false, "build": false },
   "causeway": { "label": "Causeway",     "letter": "=", "troops": true,  "speedPercent": 125, "build": false },
   "tree":     { "label": "Drowned tree", "letter": "T", "troops": false, "build": false }
@@ -173,7 +174,7 @@ What changes:
 - `speedPercent` is required when `troops` is true, and must be a whole number from 25 to 200. A kind troops can't walk must not have one: "content/terrain.json → deep: troops can't walk it, so remove "speedPercent"."
 - There must be a `ground` kind, because castles stand on it.
 - The map letter check is built from the letters in `terrain.json`, not a fixed pattern: "content/maps/drowned-woods.json: "w" isn't a terrain letter. The letters are . (Ground), # (Rock), , (Shallows), ~ (Deep water), = (Causeway), T (Drowned tree), and 1, 2, 3... for castles."
-- Starting towers must stand on terrain you can build on: "the starting barracks at x 4, y 3 is on Shallows, which can't be built on."
+- Starting towers must stand on terrain you can build on: "the starting barracks at x 4, y 3 is on Deep water, which can't be built on."
 - The new route check: "castle 1 has no route to castle 2 over this map's terrain."
 
 ## 6. Pull requests, smallest first
@@ -200,15 +201,12 @@ The smallest slice that lets the board be played.
   - troops take a longer causeway route over a shorter wade when it's faster;
   - ties follow the neighbour order;
   - deep water blocks troops and the body;
-  - you can't build on shallows or the causeway;
+  - you can build on shallows but not on the causeway or deep water;
   - the existing maps give the same winners and match lengths as before for every sim seed (their fingerprints change only because the state's shape did);
   - the content test catches each new mistake.
 - Check that bot matches on Drowned Woods finish within the sim's 10-minute cap, as a first look at match length.
 
-**A catch Joel should decide on first: in this slice there is almost no maze.** With shallows and the causeway unbuildable and no sluice yet, the only cells you can build on are the ground strips by each castle: 40 per side, roughly columns 0 to 3 and 18 to 21. Troops always take the causeway, which nobody can wall, so the 108 shallows cells never route anyone and are only scenery. Mazing is the heart of the game, so PR 1's map would be close to a straight race. Three ways forward, for Joel to choose:
-- allow building on shallows, for now or for good (open question 1);
-- ship the first map in its drained, sluice-open state, so that ground can be built on, and let the sluice PR add the flooding;
-- accept a thin first slice that proves the core, and judge the map once the sluice lands.
+**Why building on shallows matters here.** Joel decided you can (2026-11-28). Without that, the only cells you could build on would be the ground strips by each castle, 40 per side, and troops would race straight down the causeway: no maze. With it, each side has its 40 ground cells plus 54 shallows cells, and land creeps out over the water from building to building as it does today. The causeway still can't be built on, so a route always stays open. Building in shallows doesn't make a tower weaker or dearer in this version.
 
 **Needs from the core:** a terrain table in content, `State.terrain`, weighted routing, and a speed per cell. No new actions.
 
@@ -216,7 +214,7 @@ The smallest slice that lets the board be played.
 
 | PR | What it adds | What it needs from the core |
 |---|---|---|
-| 2. Sluice (hold) | Hold the wheel to open or close it. Open drains the shallows next to it to ground; closed floods them. Both spirits at the wheel make a tug-of-war | `setTerrain` and the `terrain` event. A `machines` list in `State` (kind, cell, whole-number progress, open or closed). A hold action that sets a state rather than toggling, like `spirit-mode`: `{ type: 'hold', player, x, y, on: true/false }`, accepted only within reach. Walking away or switching to fly ends the hold. `withinReach()` gains a `machine` kind. Which cells drain is written in the map file, e.g. a second layer of rows. Then the "water holds back" rule. The `S` letter (a walkable, unbuildable gate-bridge). A replay version bump |
+| 2. Sluice (hold) | Hold the wheel to open or close it. Open drains the shallows next to it to ground (faster troops); closed floods them to deep water, and towers standing there become islands. Both spirits at the wheel make a tug-of-war | `setTerrain` and the `terrain` event. A `machines` list in `State` (kind, cell, whole-number progress, open or closed). A hold action that sets a state rather than toggling, like `spirit-mode`: `{ type: 'hold', player, x, y, on: true/false }`, accepted only within reach. Walking away or switching to fly ends the hold. `withinReach()` gains a `machine` kind. Which cells drain is written in the map file, e.g. a second layer of rows. Then the "water holds back" rule. The `S` letter (a walkable, unbuildable gate-bridge). A replay version bump |
 | 3. Calling stone | Ring it for a pulse that briefly pulls troops toward it. Long cooldown. Capturable | The machine list and hold action from PR 2 (ringing is a short hold). A cooldown counter. A way to pull troops: either a temporary goal for troops within a radius, or a short-lived cost discount on the cells around the stone. The second keeps "one route finder" true. The `C` letter blocks like rock. A stone glow the view can draw from the cooldown |
 | 4. Carry objects | A sluice key, then perhaps a lantern. Pick up, take somewhere, drop | An `items` list in `State` (lying on a cell, or carried by a player). Pick-up and drop actions within reach. A slower walk while carrying. Drop rules from the [carry notes](map-events.md#carry-on-this-map-the-sluice-key-agent-suggestion): an enemy body touching the carrier makes it drop, using squared distances like reach. A key dropped in deep water drifts home after some ticks. The sluice checks for the key |
 | 5. Rising water | The late-game clock: ground turns to shallows, shallows to deep, toward the causeway | A whole-number gauge in `State`, filled by time and moved by the sluice, with thresholds in content. A flood order written in the map file, e.g. rows of digits 1 to 9 giving the stage at which each cell floods, so no randomness is needed. `setTerrain` with the "water holds back" rule. The water marks on posts are drawn from the gauge |
@@ -225,7 +223,7 @@ The smallest slice that lets the board be played.
 
 ## 7. Open questions for Joel
 
-1. **Can you build on shallows?** This plan says no, but see the catch under PR 1: with no sluice, that leaves Drowned Woods only 40 buildable cells per side and no maze. Allow it, ship the map drained, or accept a thin first slice? The sluice's payoff in [map events](map-events.md) is "the shallows drain to buildable peat", which only matters if shallows can't be built on. Also, buildable shallows would just be slow ground to maze on. If yes, is a tower on shallows weaker, or dearer?
+1. ~~Can you build on shallows?~~ **Yes** (Joel, 2026-11-28). What follows from it: the sluice's "drain to buildable peat" in [map events](map-events.md) no longer opens land, so opening it only speeds troops up. Is that enough of a payoff, or should drained ground give something else? And should a tower standing in shallows ever be weaker or dearer? (Not in PR 1.)
 2. **Does slow terrain change damage?** `design.md` says swamp "takes more damage". Should troops in shallows take more damage, or only move slower? Slower already means more shots, so this plan leaves damage alone for now.
 3. **The speeds:** shallows at 50% and the causeway at 125% are guesses. Should the causeway be faster than ground at all, or just a lane that can't be blocked?
 4. **The walking body:** the same `speedPercent` as troops (50% in shallows, 125% on the causeway), or its own numbers? Later the Mire might wade faster (the affinity idea in [spirits](spirits.md)).
