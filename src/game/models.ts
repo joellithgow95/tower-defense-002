@@ -197,3 +197,57 @@ export function rockModel(seed: number) {
   return g;
 }
 
+
+// Terrain: water sits a little below the ground, so towers and troops stand in it. See docs/gameplay/terrain.md.
+const waters = new Map<number, THREE.MeshLambertMaterial>();
+const water = (color: number, opacity: number) => {
+  let m = waters.get(color);
+  if (!m) waters.set(color, (m = new THREE.MeshLambertMaterial({ color, transparent: true, opacity, depthWrite: false })));
+  return m;
+};
+const MUD = 0x6b6446, DEEP_BED = 0x243b4a, REED = 0x9bb05a, PLANK = 0x9a7a52, DEAD_WOOD = 0x7d776b;
+
+/** A flat sheet of water at height `y`. */
+function surface(group: THREE.Group, color: number, opacity: number, y: number) {
+  const mesh = new THREE.Mesh(geo('water', () => new THREE.PlaneGeometry(1, 1)), water(color, opacity));
+  mesh.rotation.x = -Math.PI / 2;
+  mesh.position.y = y;
+  group.add(mesh);
+}
+/** A muddy bed with shallow water over it, and a few reeds. */
+function shallowsBase(g: THREE.Group, seed: number, reeds: number) {
+  part(g, box(1, 0.3, 1), MUD, 0, -0.27, 0).castShadow = false;
+  surface(g, 0x7cc0c8, 0.7, -0.04);
+  for (let i = 0; i < reeds; i++) {
+    const a = seed * 2.39 + i * 2.1, h = 0.22 + ((seed + i) % 3) * 0.06;
+    part(g, box(0.03, h, 0.03), REED, Math.cos(a) * 0.34, h / 2 - 0.05, Math.sin(a) * 0.34);
+  }
+}
+
+/**
+ * The model for one cell of terrain, or null for ground (the view draws its tiles itself).
+ * `seed` varies each cell's details; it is only for looks.
+ */
+export function terrainModel(kind: string, seed: number): THREE.Group | null {
+  const g = new THREE.Group();
+  if (kind === 'shallows') shallowsBase(g, seed, 3);
+  else if (kind === 'deep') {
+    part(g, box(1, 0.3, 1), DEEP_BED, 0, -0.45, 0).castShadow = false;
+    surface(g, 0x2f6f99, 0.85, -0.08);
+  } else if (kind === 'causeway') {
+    shallowsBase(g, seed, 0);
+    // Planks across the way, on two beams.
+    for (const z of [-0.33, 0, 0.33]) part(g, box(0.96, 0.05, 0.28), PLANK, 0, 0.0, z);
+    for (const x of [-0.42, 0.42]) part(g, box(0.08, 0.12, 0.98), WOOD, x, -0.06, 0);
+  } else if (kind === 'tree') {
+    shallowsBase(g, seed, 1);
+    part(g, tube(0.08, 0.16, 1.1, 6), DEAD_WOOD, 0, 0.5, 0).rotation.z = ((seed % 5) - 2) * 0.04;
+    part(g, box(0.05, 0.4, 0.05), DEAD_WOOD, 0.14, 0.85, 0).rotation.z = -0.7;
+    part(g, box(0.05, 0.32, 0.05), DEAD_WOOD, -0.12, 0.7, 0.05).rotation.z = 0.8;
+    for (let i = 0; i < 3; i++) {
+      const a = seed + i * 2.1;
+      part(g, box(0.06, 0.06, 0.3), DEAD_WOOD, Math.cos(a) * 0.15, -0.01, Math.sin(a) * 0.15).rotation.y = a;
+    }
+  } else return null;
+  return g;
+}

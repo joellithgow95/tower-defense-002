@@ -13,7 +13,7 @@ this repo: other contributors can't load them.
 
 | Path | What |
 |---|---|
-| `content/` | Towers, troops, rules and maps as JSON. Most balance and map changes live only here |
+| `content/` | Towers, troops, spirits, terrain, rules and maps as JSON. Most balance and map changes live only here |
 | `src/core/` | The game itself: no graphics, no browser. Strict rules below |
 | `src/game/` | Three.js drawing (`view.ts`), models (`models.ts`), controls (`main.ts`), HTML styles |
 | `tests/` | Vitest tests |

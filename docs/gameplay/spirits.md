@@ -49,7 +49,7 @@ They live in [`content/spirits.json`](../../content/spirits.json). The ids `wisp
 | Troops | Walk through | Flies over | Unchanged |
 
 - Spirits never block troops and never affect routing. They aren't in `blockedCells`.
-- Future terrain follows the same table: deep water blocks the body, and shallows slow it.
+- Terrain follows the same table: rock, deep water and drowned trees block the body; shallows slow it to half speed and a causeway speeds it up, by the terrain's `speedPercent` (see [terrain](terrain.md)).
 - The rule lives in `walkable()` in `src/core/sim.ts`. The body moves one axis at a time, so it slides along a wall.
 - A body caught inside a cell an enemy has just built on may always walk out.
 

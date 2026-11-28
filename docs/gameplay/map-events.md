@@ -7,7 +7,7 @@ updated: 2026-11-28
 ---
 # Map machinery and events
 
-How players use a map's machinery (sluices, calling stones) and how a map changes during a match. Nothing here is built. It assumes the players-as-spirits idea (`docs/gameplay/spirits.md`, still on the `joellithgow95/spirits` branch):
+How players use a map's machinery (sluices, calling stones) and how a map changes during a match. Nothing here is built. It builds on the players-as-spirits rules in [spirits](spirits.md) (merged in #24):
 - **walk mode:** the spirit's body acts on things within its reach;
 - **fly (cursor) mode:** the spirit builds, launches and sells.
 
@@ -70,33 +70,28 @@ Only a walking body can carry, hold or tend, and only the flying wisp can build.
 
 ## Drowned Woods map (multiplayer sketch)
 
-A two-player board from Joel (2026-11-28), 22 wide and 12 tall. Turning it half a turn gives the same board with the castles swapped, so neither side has an advantage. It's drawn here in the terrain letters proposed in [maps](maps.md), which differ from Joel's sketch in two places:
-
-| Terrain | Joel's sketch | [maps.md](maps.md) proposal (used below) |
-|---|---|---|
-| Shallows (slow) | `,` | `~` |
-| Deep channel | `~` | `w` |
+A two-player board from Joel (2026-11-28), 22 wide and 12 tall. Turning it half a turn gives the same board with the castles swapped, so neither side has an advantage. It's drawn in the letters from Joel's sketch, which [terrain](terrain.md) recommends for every map: `,` for shallows and `~` for deep water. (An earlier draft of [maps](maps.md) used `~` and `w`.)
 
 ```
     0123456789012345678901
- 0  TT...~~~~wwww~~~~...TT
- 1  T...~~~~~~ww~~~~~~...T
- 2  ..C.~~TT~~ww~~~~~~....
- 3  ....~~~~~~ww~~~hh~....
- 4  ....~~~~~~ww~~~hh~....
+ 0  TT...,,,,~~~~,,,,...TT
+ 1  T...,,,,,,~~,,,,,,...T
+ 2  ..C.,,TT,,~~,,,,,,....
+ 3  ....,,,,,,~~,,,hh,....
+ 4  ....,,,,,,~~,,,hh,....
  5  1..=======SS=======...
  6  ...=======SS=======..2
- 7  ....~hh~~~ww~~~~~~....
- 8  ....~hh~~~ww~~~~~~....
- 9  ....~~~~~~ww~~TT~~.C..
-10  T...~~~~~~ww~~~~~~...T
-11  TT...~~~~wwww~~~~...TT
+ 7  ....,hh,,,~~,,,,,,....
+ 8  ....,hh,,,~~,,,,,,....
+ 9  ....,,,,,,~~,,TT,,.C..
+10  T...,,,,,,~~,,,,,,...T
+11  TT...,,,,~~~~,,,,...TT
 ```
 
 **Key:**
 - `.` peat: buildable, like grass today.
-- `~` shallows: walkable but slow.
-- `w` deep channel: impassable and unbuildable.
+- `,` shallows: walkable but slow, and buildable (Joel, 2026-11-28).
+- `~` deep channel: impassable and unbuildable.
 - `=` causeway: fast, no building.
 - `SS` the sluice: the only crossing over the channel.
 - `C` calling stones.
@@ -114,7 +109,7 @@ Each castle has a calling stone in its back corner and one habitat on its own si
 |---|---|---|
 | Seconds | **Calling stone** | Ring it with your body for a pulse that briefly pulls troops or wildlife toward it. Long cooldown |
 | Seconds to minutes | **Mist** | Hides troops. View only: the match underneath is unchanged |
-| About a minute | **Sluice** | Hold to crank it. **Open:** the shallows drain to buildable peat and troops speed up, but the habitats dry out and the wildlife gets angry. **Closed:** the shallows flood, so only the causeway crosses. Affects everyone |
+| About a minute | **Sluice** | Hold to crank it. **Open:** the shallows drain to peat and troops speed up (shallows are buildable too, so draining speeds troops rather than opening land; see [terrain](terrain.md)), but the habitats dry out and the wildlife gets angry. **Closed:** the shallows flood, so only the causeway crosses. Affects everyone |
 | Every few minutes | **Spawning run** | Wildlife crosses from one habitat to the other. Walling off its run angers it |
 | Whole match | **Rising water** | Creeps up on its own. Opening the sluice slows it; forcing it shut speeds it up. It is the late-game clock |
 | Whole match | **Drowned trees rot** | Trees fall and open cells |
@@ -152,6 +147,6 @@ Most of this changes `src/core/` and the replay format:
 - gauges;
 - carry, hold and tend actions.
 
-[maps.md](maps.md) lists the details. Per [`AGENTS.md`](../../AGENTS.md), each of those needs Joel's approval before it's built. It would also land after the spirits branch, which adds the walking body and its reach.
+[maps.md](maps.md) lists the details. Per [`AGENTS.md`](../../AGENTS.md), each of those needs Joel's approval before it's built. The walking body and its reach, which machinery needs, are already merged (#24).
 
 The board above is two-player only. A four-player Drowned Woods is an open question.

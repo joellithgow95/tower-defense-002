@@ -143,6 +143,7 @@ const reasons = (): Record<Refusal, string> => ({
   'needs-walk': 'Walk to do that (Q).',
   'out-of-reach': 'Walk closer, or fly as the wisp (Q): that is out of your spirit\'s reach.',
   'bad-move': 'That move is not allowed.',
+  'cant-build-here': 'Nothing can be built there: not on rock, deep water, a causeway or a drowned tree.',
 });
 
 function say(text: string, seconds = 2.5) {
@@ -215,7 +216,7 @@ function show(next: Match, nextConfig: Config) {
   showKit();
   cursor = { x: home % width, y: Math.floor(home / width) };
   if (controllerActive) hover = cursor;
-  view.reset(match.state);
+  view.reset(match.state, config);
   buildBadges();
 }
 

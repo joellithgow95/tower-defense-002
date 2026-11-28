@@ -50,7 +50,22 @@ export interface MapDef {
   startingTowers: { player: Player; id: string; x: number; y: number }[];
   rows: string[];
 }
-export interface Content { troops: Record<string, TroopDef>; towers: Record<string, TowerDef>; spirits: Record<string, SpiritDef> }
+/**
+ * A kind of cell: ground, rock, shallows, deep water... from content/terrain.json. See docs/gameplay/terrain.md.
+ * One speed number sets both how fast troops (and walking spirits) cross it and what it costs to route through it.
+ */
+export interface TerrainDef {
+  label: string;
+  /** The one character that draws it in a map file's rows. */
+  letter: string;
+  /** Can troops and walking spirits cross it? */
+  troops: boolean;
+  /** Percent of normal speed on it. Only for kinds troops can cross. */
+  speedPercent?: number;
+  /** May towers be built on it? */
+  build: boolean;
+}
+export interface Content { troops: Record<string, TroopDef>; towers: Record<string, TowerDef>; spirits: Record<string, SpiritDef>; terrain: Record<string, TerrainDef> }
 /** `teams[p]` is player p's team, one entry per castle on the map. [0, 1, 2] is a free-for-all; [0, 0, 1] is two against one. */
 /** `spirits[p]` is player p's spirit id; left out, players alternate Wisp, Mire, Wisp, Mire. */
 export interface Config { map: MapDef; rules: Rules; content: Content; teams: number[]; spirits?: string[] }
@@ -82,7 +97,7 @@ export interface Departure { id: string; target: Player }
 export type Refusal =
   | 'game-over' | 'knocked-out' | 'unknown-tower' | 'outside' | 'not-your-land' | 'near-enemy-castle' | 'occupied' | 'no-gold'
   | 'blocks-route' | 'nothing-to-sell' | 'empty-garrison' | 'bad-target'
-  | 'not-in-kit' | 'needs-walk' | 'out-of-reach' | 'bad-move';
+  | 'not-in-kit' | 'needs-walk' | 'out-of-reach' | 'bad-move' | 'cant-build-here';
 
 export type GameEvent =
   | { type: 'shot'; from: number; target: number; x: number; y: number }
@@ -103,7 +118,8 @@ export interface State {
   /** A castle at 0 has fallen: that player is out, and their buildings are ruins. */
   baseHealth: number[];
   bases: number[];
-  rock: boolean[];
+  /** Each cell's terrain kind: an index into content/terrain.json, in file order. Changes only inside `step`. */
+  terrain: number[];
   towers: Tower[];
   troops: Troop[];
   /** Troops waiting at each castle, by troop id, in content order. */

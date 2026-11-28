@@ -63,7 +63,7 @@ describe('maps', () => {
   });
   it('refuses a map and mode that do not go together', () => {
     expect(() => configFor({ map: 'rocky-pass', mode: 'ffa' })).toThrow('content/maps/rocky-pass.json');
-    expect(() => configFor({ map: 'drowned-woods', mode: 'duel' })).toThrow('no map called "drowned-woods"');
+    expect(() => configFor({ map: 'misty-ford', mode: 'duel' })).toThrow('no map called "misty-ford"');
   });
   it('names the map file in a mistake about its rows', () => {
     const bad = matchConfig({ ...maps['rocky-pass'], rows: ['1..', '..2', '.'] }, 'duel');
@@ -230,7 +230,11 @@ describe('more than two players', () => {
   });
   it('keeps every castle connected to every enemy castle', () => {
     const walled = { ...ffa, map: { name: 'walled', startingTowers: [], rows: ['1.#3', '..#.', '2.#.'] }, rules: { ...ffa.rules, castleNoBuildRadius: 0 } };
-    expect(problems(walled)).toEqual([]);
+    // The map's own terrain must leave every castle a route to every enemy castle: here castle 3 is walled off.
+    expect(problems(walled)).toEqual([
+      'map "walled": castle 1 has no route to castle 3. Leave a path of terrain troops can cross (like ground, shallows or causeway) between them.',
+      'map "walled": castle 2 has no route to castle 3. Leave a path of terrain troops can cross (like ground, shallows or causeway) between them.',
+    ]);
     const s = createMatch({ ...walled, map: { ...walled.map, rows: ['1..3', '..#.', '2.#.'] } });
     expect(checkBuild(s, walled, 0, 'archer', 1, 0)).toBe('blocks-route');
   });
