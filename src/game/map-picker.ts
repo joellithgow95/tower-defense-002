@@ -1,25 +1,31 @@
-/**
- * The map-and-mode menu, e.g. "Three Crowns · 2 v 1". The same list is used offline, for shared-screen play
- * and in the online lobby, and it grows by itself when a map is added to content/maps/.
- */
-import { type Choice, choiceLabel, choices, maps, supports } from '../core/maps';
+import { type Choice, choices, maps } from '../core/maps';
+import { modes } from '../core/config';
 
-const valueOf = (c: Choice) => `${c.map}/${c.mode}`;
-
-/** Fill `select` with every playable choice; `onPick` gets the one picked. */
-export function fillMapPicker(select: HTMLSelectElement, onPick: (c: Choice) => void) {
-  for (const c of choices) {
-    const option = new Option(choiceLabel(c), valueOf(c));
-    option.title = maps[c.map].description;
-    select.append(option);
+/** Only formats supported by the selected map are offered. */
+export function createMapPicker(mapSelect: HTMLSelectElement, modeSelect: HTMLSelectElement, onPick: (choice: Choice) => void) {
+  for (const id of new Set(choices.map(({ map }) => map))) {
+    mapSelect.append(new Option(maps[id].name, id));
   }
-  select.onchange = () => {
-    const [map, mode] = select.value.split('/');
-    if (supports(map, mode)) onPick({ map, mode });
-  };
-}
 
-export function showChoice(select: HTMLSelectElement, c: Choice) {
-  select.value = valueOf(c);
-  select.title = maps[c.map]?.description ?? '';
+  function show(choice: Choice) {
+    mapSelect.value = choice.map;
+    if (modeSelect.dataset.map !== choice.map) {
+      modeSelect.dataset.map = choice.map;
+      modeSelect.replaceChildren(...choices
+        .filter(({ map }) => map === choice.map)
+        .map(({ mode }) => new Option(modes[mode].label, mode)));
+    }
+    modeSelect.value = choice.mode;
+  }
+
+  function pick() {
+    const compatible = choices.filter(({ map }) => map === mapSelect.value);
+    const choice = compatible.find(({ mode }) => mode === modeSelect.value) ?? compatible[0];
+    if (!choice) return;
+    show(choice);
+    onPick(choice);
+  }
+
+  mapSelect.onchange = modeSelect.onchange = pick;
+  return { show };
 }

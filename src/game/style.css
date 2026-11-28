@@ -43,16 +43,50 @@ kbd { opacity: .65; font-size: 12px; margin-left: 4px; }
 #controller-settings input, #controller-settings select { margin: 5px 0 12px; accent-color: #ffd166; }
 #controller-settings select { font: inherit; color: inherit; background: #323e58; padding: 6px; border: 1px solid #465576; border-radius: 6px; }
 #controller-settings :focus-visible, #controller-settings :focus { outline: 2px solid #ffd166; outline-offset: 2px; }
-#lobby { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); width: min(460px, calc(100vw - 32px)); padding: 20px 22px; background: #1f2838f2; border: 2px solid #465576; border-radius: 14px; display: grid; gap: 12px; }
-#lobby[hidden] { display: none; }
-#lobby h2 { font-size: 20px; } #lobby code { color: #ffd166; }
-#lobby label { display: flex; gap: 10px; align-items: center; justify-content: space-between; }
-#lobby input { font: inherit; color: inherit; background: #323e58; border: 2px solid #465576; border-radius: 10px; padding: 6px 10px; width: 60%; }
-#seats { list-style: none; padding: 0; display: grid; gap: 6px; }
-#seats li { display: flex; gap: 6px; align-items: center; padding: 6px 10px; background: #283247; border-left: 5px solid; border-radius: 8px; }
-#seats li button { margin-left: auto; padding: 4px 10px; }
-#watching:empty { display: none; }
-#start { border-color: #ffd166; }
+[hidden] { display: none !important; }
+:focus-visible, .menu :focus { outline: 2px solid #ffd166; outline-offset: 3px; }
+.menu {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  align-items: center;
+  justify-items: start;
+  overflow-y: auto;
+  padding: clamp(16px, 5vw, 84px);
+  background: linear-gradient(90deg, #101723e8 0%, #101723a3 38%, #10172300 82%);
+}
+.menu-panel {
+  display: grid;
+  gap: 14px;
+  width: min(100%, 440px);
+  padding: clamp(18px, 3vw, 28px);
+  background: #172130f5;
+  border: 1px solid #536383;
+  border-radius: 16px;
+  box-shadow: 0 20px 64px #070d1870;
+}
+.menu h1, .menu h2 { font-family: Georgia, serif; line-height: 1.08; font-weight: 600; }
+.menu h1 { font-size: clamp(34px, 5vw, 48px); margin-bottom: 8px; }
+.menu h2 { font-size: 29px; }
+.menu h3 { font-size: 15px; margin-bottom: 6px; }
+.menu p, .menu label { color: #d5ddeb; }
+.menu p:empty { display: none; }
+.menu code { color: #ffd166; }
+.menu-actions, #join-form, #room-controls { display: grid; gap: 10px; }
+.menu-actions button { text-align: left; }
+.menu-actions small { display: block; font-size: 12px; font-weight: 500; margin-top: 2px; }
+.menu .primary { color: #232030; background: #ffd166; border-color: #ffd166; font-weight: 700; }
+.menu .primary:hover { background: #ffe29b; }
+.menu label { display: grid; gap: 5px; }
+.menu input, .menu select { width: 100%; min-width: 0; }
+.menu input { font: inherit; color: inherit; background: #323e58; border: 2px solid #465576; border-radius: 10px; padding: 8px 10px; }
+.seats { list-style: none; padding: 0; display: grid; gap: 6px; }
+.seats li { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; padding: 6px 10px; background: #283247; border-left: 5px solid; border-radius: 8px; }
+.seats li select { width: auto; padding: 4px 8px; }
+.seats li button { margin-left: auto; padding: 4px 10px; }
+@media (max-width: 600px) {
+  .menu { justify-items: center; background: #10172380; }
+}
 
 body.local #controller-help { position: static; width: auto; transform: none; }
 body.local #players .side { flex-direction: column; gap: 2px; }

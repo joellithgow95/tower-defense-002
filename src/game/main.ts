@@ -12,11 +12,12 @@ import spiritContent from '../../content/spirits.json';
 import type { Action, Config, GameEvent, Player, Refusal, SpiritDef, SpiritMode, State } from '../core/types';
 import { Lockstep } from '../net/lockstep';
 import { MAX_NAME, type ServerMessage, TURN_TICKS } from '../net/protocol';
-import { BUTTON_LABELS, SELECT_BUTTON, SETTINGS_BUTTON, defaults, loadPreferences, type ControllerPreferences } from './controller-preferences';
+import { BACK_BUTTON, BUTTON_LABELS, SELECT_BUTTON, SETTINGS_BUTTON, defaults, loadPreferences, type ControllerPreferences } from './controller-preferences';
 import { createControllerSettings } from './controller-settings';
 import { createSingleGamepadInput } from './gamepad';
 import { createLocalControllers } from './local-controllers';
-import { fillMapPicker, showChoice } from './map-picker';
+import { createMapPicker } from './map-picker';
+import { createMenu, readInvite, type MenuScreen } from './menu';
 import { PLAYER_COLORS } from './models';
 import { ROOM_CODE, connect, newRoomCode } from './online';
 import { type LocalSpirit, createView } from './view';
@@ -39,7 +40,12 @@ const soloProfile = loadPreferences();
 const joinProfile = defaults();
 const localProfiles = new Map<Player, ControllerPreferences>();
 const controllerHelp = $('controller-help');
-let local = false, joining = false;
+const menu = createMenu($('menu'));
+const gameControls = $('game-controls');
+let screen: MenuScreen | null = 'home';
+let showingResult = false;
+let local = false;
+const inLocalSetup = () => local && screen === 'setup';
 
 function profileFor(seat?: Player) {
   if (!local) return soloProfile;
@@ -64,6 +70,8 @@ const roomCode = roomParam && ROOM_CODE.test(roomParam) ? roomParam : null;
 
 /** Which player you are: always 0 offline; online, your seat, or -1 while watching. */
 let me: Player = 0;
+let soloChoice = defaultChoice;
+let localChoice: Choice = { map: mapFor('fourWay'), mode: 'fourWay' };
 let choice: Choice = defaultChoice, config: Config = configFor(choice);
 let match: Match = new Match(config);
 let bots: ((s: State, cfg: Config) => Action[])[] = [], paused = false, queued: Action[] = [];
@@ -102,6 +110,21 @@ const WALK_KEYS: Record<string, Dir> = {
 let room: Extract<ServerMessage, { t: 'room' }> | null = null;
 let lock: Lockstep | null = null;
 let net: ReturnType<typeof connect> | null = null;
+let roomStatus = '';
+let seatNotice = '';
+
+function showScreen(next: MenuScreen | null, focusId?: string) {
+  stopWalking();
+  screen = next;
+  gameControls.hidden = next !== null;
+  $('players').hidden = next !== null;
+  controllerHelp.hidden = next !== null;
+  $('message').textContent = '';
+  hover = null;
+  controllerActive = false;
+  suspendControllers();
+  menu.show(next, focusId);
+}
 
 const reasons = (): Record<Refusal, string> => ({
   'game-over': 'The match is over.',
@@ -211,9 +234,7 @@ function restart(next: Choice = choice) {
   queued = [];
   owed = 0;
   paused = false;
-  showChoice($('mode') as HTMLSelectElement, choice);
   if (local) { say(''); return; }
-  try { localStorage.setItem('map', choice.map); localStorage.setItem('mode', choice.mode); } catch { /* private window: just don't remember */ }
   const aim = foes(match.state).length > 1 ? ' Click an enemy castle (or press T) to pick who to attack.' : '';
   say(`You are the ${spiritList[mySpirit].label}. Walk with WASD, the arrows or by holding the mouse button. Build next to you, or press Q to fly as a wisp and build anywhere on your land (blue). Space launches your troops.${aim}`, 10);
 }
@@ -266,61 +287,189 @@ const cards = Object.entries(content.towers).map(([id, def], i) => {
   return { id, def, button, key };
 });
 
-const modeSelect = $('mode') as HTMLSelectElement;
-fillMapPicker(modeSelect, (next) => {
-  if (local) enterLobby(next);
-  else restart(next);
-  modeSelect.blur();
-});
+const setupPicker = createMapPicker($('map') as HTMLSelectElement, $('mode') as HTMLSelectElement, preview);
 
 const spiritSelect = $('spirit') as HTMLSelectElement;
 const spiritOptions = (select: HTMLSelectElement) => {
   for (const [id, sp] of Object.entries(spiritList)) select.append(Object.assign(new Option(sp.label, id), { title: `${sp.about} ${sp.passive}` }));
 };
 spiritOptions(spiritSelect);
-try { const saved = localStorage.getItem('spirit'); if (saved && saved in spiritList) mySpirit = saved; } catch { /* use the default */ }
+try { const saved = localStorage.getItem('spirit'); if (saved && Object.hasOwn(spiritList, saved)) mySpirit = saved; } catch { /* use the default */ }
 spiritSelect.value = mySpirit;
 spiritSelect.onchange = () => {
   mySpirit = spiritSelect.value;
   try { localStorage.setItem('spirit', mySpirit); } catch { /* private window: just don't remember */ }
-  spiritSelect.blur();
-  restart();
+  preview(choice);
 };
 
-function enterLobby(next: Choice) {
-  joining = true;
-  localSpirits = defaultSpirits(modes[next.mode].teams.length);
-  controllers.reset(modes[next.mode].teams.length);
-  controllerActive = false;
-  hover = null;
-  restart(next);
-  $('restart').textContent = 'Start match';
-  ($('restart') as HTMLButtonElement).disabled = true;
+function seatSpirit(id: string, label: string, spirit: string, onPick: (id: string) => void) {
+  const select = document.createElement('select');
+  select.id = id;
+  select.ariaLabel = label;
+  spiritOptions(select);
+  select.value = spirit;
+  select.onchange = () => onPick(select.value);
+  return select;
 }
 
-function startMatch() {
-  if (joining && !controllers.humans()) return;
-  joining = false;
-  $('restart').textContent = 'Restart';
-  ($('restart') as HTMLButtonElement).disabled = false;
-  controllers.suspend();
-  restart();
+function botNote(count: number) {
+  return count === 0 ? '' : count === 1 ? '1 bot will fill an empty seat.' : `${count} bots will fill empty seats.`;
 }
 
-$('local').onclick = () => {
-  local = !local;
+function seatRow(list: HTMLElement, p: Player, team: number, occupant: string) {
+  const li = document.createElement('li');
+  li.style.borderColor = colorOf(p);
+  li.append(Object.assign(document.createElement('b'), { textContent: occupant }), ` · Team ${team + 1}`);
+  list.append(li);
+  return li;
+}
+
+let setupSummary = '';
+function drawSetup() {
+  const occupants = config.teams.map((_, p) => {
+    if (!local) return p === 0 ? 'You' : 'Bot';
+    const controller = controllers.seat(p);
+    return controller === null ? 'Bot' : controller === -1 ? 'Controller disconnected' : `Controller ${controller + 1}`;
+  });
+  const summary = JSON.stringify([choice, occupants, localSpirits, local]);
+  if (setupSummary === summary) return;
+  setupSummary = summary;
+  const list = $('setup-seats');
+  const focused = list.contains(document.activeElement) ? document.activeElement?.id : null;
+  list.replaceChildren();
+  occupants.forEach((occupant, p) => {
+    const row = seatRow(list, p, config.teams[p], occupant);
+    const controller = controllers.seat(p);
+    if (local && controller !== null && controller >= 0) {
+      row.append(seatSpirit(`local-spirit-${p}`, `Controller ${controller + 1} spirit`, localSpirits[p], (id) => {
+        localSpirits[p] = id;
+        preview(choice);
+      }));
+    }
+  });
+  if (focused) (document.getElementById(focused) ?? $('map')).focus();
+  const joined = local ? controllers.humans() : 1;
+  ($('setup-start') as HTMLButtonElement).disabled = joined === 0 || (local && controllers.disconnected());
+  const join = local ? 'Press A / Cross to join. Use the tower buttons to choose your spirit. ' : '';
+  $('setup-note').textContent = join + botNote(occupants.filter((occupant) => occupant === 'Bot').length);
+}
+
+function preview(next: Choice) {
+  choice = next;
+  setupPicker.show(next);
+  const count = modes[next.mode].teams.length;
+  if (local) {
+    controllers.resize(count);
+    localSpirits = defaultSpirits(count).map((id, p) => localSpirits[p] ?? id);
+  }
+  const nextConfig = spiritConfig(next);
+  show(new Match(nextConfig), nextConfig);
+  drawSetup();
+}
+
+function configure(isLocal: boolean, next: Choice) {
+  setLocal(isLocal);
+  $('solo-spirit').hidden = local;
+  $('setup-title').textContent = local ? 'Local Multiplayer' : 'Custom Solo';
+  preview(next);
+  showScreen('setup', local ? 'map' : 'setup-start');
+}
+
+function setLocal(active: boolean) {
+  local = active;
   document.body.classList.toggle('local', local);
-  suspendControllers();
   $('controller-open').textContent = local ? 'Player 1 controller settings' : 'Controller settings';
-  for (const id of ['cards', 'launch', 'sell', 'spirit']) $(id).hidden = local;
-  $('local').textContent = local ? 'Solo play' : 'Local multiplayer';
-  if (local) enterLobby({ map: mapFor('fourWay'), mode: 'fourWay' });
-  else {
-    joining = false;
+  for (const id of ['cards', 'launch', 'sell']) $(id).hidden = local;
+  if (!local) {
     controllers.reset(0);
-    startMatch();
+    localSpirits = [];
+  }
+}
+
+function startMatch(next: Choice = choice) {
+  if (inLocalSetup() && (!controllers.humans() || controllers.disconnected())) return;
+  if (local) localChoice = next;
+  showScreen(null);
+  restart(next);
+}
+
+function goHome(focusId = 'quick-play') {
+  if (roomCode) {
+    const url = new URL(location.href);
+    url.searchParams.delete('room');
+    location.assign(url);
+    return;
+  }
+  setLocal(false);
+  choice = defaultChoice;
+  const nextConfig = spiritConfig(choice);
+  show(new Match(nextConfig), nextConfig);
+  showScreen('home', focusId);
+}
+
+function openRoom(code: string) {
+  const url = new URL(location.href);
+  url.searchParams.set('room', code);
+  location.assign(url);
+}
+
+$('quick-play').onclick = () => startMatch(defaultChoice);
+$('custom').onclick = () => configure(false, soloChoice);
+$('local').onclick = () => configure(true, localChoice);
+$('setup-start').onclick = () => {
+  if (!local) {
+    soloChoice = choice;
+    try {
+      localStorage.setItem('map', choice.map);
+      localStorage.setItem('mode', choice.mode);
+    } catch { /* use the session preference */ }
+  }
+  startMatch();
+};
+$('options').onclick = () => showScreen('options-menu');
+$('options-controller').onclick = () => settings.open(soloProfile);
+$('online').onclick = () => showScreen('online-menu', 'host');
+$('host').onclick = () => openRoom(newRoomCode());
+$('join-form').onsubmit = (event) => {
+  event.preventDefault();
+  const code = readInvite(($('invite') as HTMLInputElement).value);
+  if (code) openRoom(code);
+  else {
+    $('join-error').textContent = 'Enter a valid room code or invite link.';
+    $('invite').focus();
   }
 };
+$('invite').oninput = () => { $('join-error').textContent = ''; };
+$('setup').querySelector<HTMLButtonElement>('[data-back]')!.onclick = () => goHome(local ? 'local' : 'custom');
+$('online-menu').querySelector<HTMLButtonElement>('[data-back]')!.onclick = () => goHome('online');
+$('options-menu').querySelector<HTMLButtonElement>('[data-back]')!.onclick = () => goHome('options');
+$('leave-room').onclick = () => goHome();
+
+function matchMenu() {
+  const winner = match.state.winner;
+  const ended = winner !== null;
+  $('match-title').textContent = ended && winner !== null ? winText(winner) : net ? 'Match menu' : 'Paused';
+  showingResult = ended;
+  $('match-note').textContent = net && roomStatus ? roomStatus : room && !room.host && ended ? 'Waiting for the host to return everyone to the room.' : '';
+  $('resume').hidden = ended;
+  $('again').hidden = !!net;
+  $('change-setup').hidden = !!net;
+  $('return-room').hidden = !room?.host;
+  $('match-home').textContent = net ? 'Leave room' : 'Home';
+  showScreen('match-menu', ended ? (net ? 'return-room' : 'again') : 'resume');
+}
+
+$('game-menu').onclick = () => matchMenu();
+function resume() {
+  paused = false;
+  showScreen(null);
+  if (net && roomStatus.startsWith('Connection lost')) say(roomStatus, 1e6);
+}
+$('resume').onclick = resume;
+$('again').onclick = () => startMatch();
+$('change-setup').onclick = () => configure(local, choice);
+$('return-room').onclick = () => restart();
+$('match-home').onclick = () => goHome();
 
 function build() {
   if (hover && !paused) act({ type: 'build', player: me, tower: selected, ...hover });
@@ -385,23 +534,22 @@ function stopWalking() {
 }
 /** Offline only: an online match can't pause for one player. */
 function togglePause() {
-  if (net || joining || controllers.disconnected() || match.state.winner !== null) return;
+  if (net || screen || controllers.disconnected() || match.state.winner !== null) return;
   if (!paused) stopWalking();
   paused = !paused;
   say(paused ? 'Paused' : 'Go!', paused ? 1e6 : 1);
 }
 $('pause').onclick = togglePause;
-$('restart').onclick = () => local ? startMatch() : restart();
 $('sell').onclick = () => say('Point at one of your buildings and press X.');
 $('launch').onclick = launch;
-$('online').onclick = () => { location.search = net ? '' : `?room=${newRoomCode()}`; };
-$('report').onclick = async () => {
+$('match-report').onclick = async () => {
   const report = JSON.stringify({ ...match.replay(__BUILD__), fingerprint: fingerprint(match.state) });
-  try { await navigator.clipboard.writeText(report); say('Bug report copied. Paste it into a new GitHub issue.', 5); }
+  try { await navigator.clipboard.writeText(report); $('match-note').textContent = 'Bug report copied. Paste it into a new GitHub issue.'; }
   catch { prompt('Copy this bug report:', report); }
 };
 
 function point(e: PointerEvent) {
+  if (screen) return;
   controllerActive = false;
   hover = view.cellAt(e.clientX, e.clientY);
 }
@@ -449,6 +597,7 @@ canvas.addEventListener('pointermove', (e) => {
 canvas.addEventListener('pointerleave', () => { if (!controllerActive) hover = null; });
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 canvas.addEventListener('pointerdown', (e) => {
+  if (screen) return;
   point(e);
   // Left builds or aims; a left press out of reach, or holding the right button, walks.
   const walks = e.button === 2 || (e.button === 0 && !buildOrAim());
@@ -461,8 +610,21 @@ canvas.addEventListener('pointerdown', (e) => {
 canvas.addEventListener('pointerup', endMouseWalk);
 canvas.addEventListener('pointercancel', endMouseWalk);
 addEventListener('keydown', (e) => {
-  if (settings.active || e.metaKey || e.ctrlKey || e.altKey || e.target instanceof HTMLSelectElement || e.target instanceof HTMLInputElement) return;
+  if (settings.active || e.metaKey || e.ctrlKey || e.altKey) return;
   const key = e.key.toLowerCase();
+  if (key === 'escape' && !e.repeat) {
+    if (!screen) matchMenu();
+    else if (screen === 'match-menu' && !showingResult) resume();
+    else if (screen !== 'match-menu' && screen !== 'lobby') $(screen).querySelector<HTMLButtonElement>('[data-back]')?.click();
+    return;
+  }
+  if (e.target instanceof HTMLSelectElement || e.target instanceof HTMLInputElement) return;
+  if (screen === 'match-menu' && key === 'r' && !e.repeat && match.state.winner !== null) {
+    if (net) restart();
+    else startMatch();
+    return;
+  }
+  if (screen || (key === ' ' && e.target instanceof HTMLButtonElement)) return;
   if (local) {
     if (key === 'p' && !e.repeat) togglePause();
     if (key === 'r' && !e.repeat) startMatch();
@@ -497,11 +659,10 @@ function armyText(garrison: Record<string, number>) {
 }
 
 function winText(winner: number | 'draw') {
-  const again = room ? (room.host ? ' Press R for the lobby.' : '') : ' Press R to play again.';
-  if (winner === 'draw') return `A draw.${again}`;
+  if (winner === 'draw') return 'A draw.';
   const winners = players(match.state).filter((p) => config.teams[p] === winner);
-  if (!local && me >= 0 && winner === config.teams[me]) return `${winners.length > 1 ? 'Your team wins!' : 'You win!'}${again}`;
-  return `${winners.map(name).join(' and ')} win${winners.length > 1 ? '' : 's'}.${again}`;
+  if (!local && me >= 0 && winner === config.teams[me]) return `${winners.length > 1 ? 'Your team wins!' : 'You win!'}`;
+  return `${winners.map(name).join(' and ')} win${winners.length > 1 ? '' : 's'}.`;
 }
 
 /** What one tick did, as you see it. */
@@ -522,7 +683,7 @@ function availableGamepads() {
 
 function readController(now: number) {
   const input = gamepad.poll(availableGamepads(), now, soloProfile);
-  if (!input && controllerActive) {
+  if (!input && controllerActive && !screen) {
     controllerActive = false;
     hover = null;
     stopWalking();
@@ -532,7 +693,7 @@ function readController(now: number) {
       say('Controller disconnected. Reconnect to resume, or press P.', 1e6);
     }
   }
-  controllerHelp.hidden = !input;
+  controllerHelp.hidden = !!screen || !input;
   if (!input?.ready) {
     controllerHelp.textContent = 'Release the controller buttons and center the stick.';
     return;
@@ -542,12 +703,20 @@ function readController(now: number) {
     settings.handle(input.pressed, input.move);
     return;
   }
+  if (screen) {
+    if (screen === 'match-menu' && !showingResult && input.pressed.some((button) => button === soloProfile.bindings.pause || button === BACK_BUTTON)) {
+      resume();
+    } else {
+      menu.handle(input.pressed, input.move);
+    }
+    return;
+  }
   const { bindings } = soloProfile;
   const pressed = (button: number) => input.pressed.includes(button);
   const ended = match.state.winner !== null;
   const label = (button: number) => BUTTON_LABELS[button];
   const towerButtons = [bindings.previous, bindings.next].map(label).join(' · ');
-  const pauseHelp = net ? '' : ` · ${label(bindings.pause)}  Pause`;
+  const pauseHelp = ` · ${label(bindings.pause)}  Menu`;
   const help = ended
     ? `${label(bindings.restart)}  ${net ? 'Lobby' : 'Play again'}`
     : paused
@@ -576,7 +745,7 @@ function readController(now: number) {
     return;
   }
   if (pressed(bindings.pause)) {
-    togglePause();
+    matchMenu();
     return;
   }
   if (paused || ended) return;
@@ -607,20 +776,20 @@ function readController(now: number) {
 }
 
 function readLocalControllers(now: number) {
-  const inputs = controllers.poll(now, profileFor);
+  const inputs = controllers.poll(now, profileFor, inLocalSetup());
   const disconnect = controllers.disconnected();
   const owner = settings.owner ?? me;
   if (settings.active && controllers.seat(owner) === -1) settings.close();
   const hostBindings = profileFor(me).bindings;
   const label = (key: keyof typeof hostBindings) => BUTTON_LABELS[hostBindings[key]];
-  controllerHelp.hidden = false;
+  const joining = inLocalSetup();
+  const menuOwner = seats.findIndex((_, p) => (controllers.seat(p) ?? -1) >= 0);
+  controllerHelp.hidden = !!screen;
   const help = disconnect
     ? 'Controller disconnected · Press A / Cross on a controller to reclaim the seat'
-    : joining
-      ? `${controllers.humans()}/${seats.length} joined · A / Cross  Join · ${label('pause')}  Start · Empty seats are bots`
-      : paused || match.state.winner !== null
-        ? `${label('pause')}  Resume · ${label('restart')}  Restart · View / Create  Settings`
-        : `Stick / D-pad  Walk or fly · ${label('mode')}  Walk / fly · View / Create  Open your controls`;
+    : paused
+      ? `${label('pause')}  Menu · ${label('restart')}  Restart · P  Resume`
+      : `Stick / D-pad  Move · ${label('pause')}  Menu · View / Create  Open your controls`;
   if (controllerHelp.textContent !== help) controllerHelp.textContent = help;
   const modal = settings.active;
   for (const { pad, device, input } of inputs) {
@@ -634,7 +803,7 @@ function readLocalControllers(now: number) {
     if (device.seat === undefined) {
       if (pressed(SELECT_BUTTON)) {
         controllers.claim(pad.index, joining);
-        if (joining && controllers.humans()) ($('restart') as HTMLButtonElement).disabled = false;
+        if (joining) drawSetup();
       }
       continue;
     }
@@ -646,23 +815,24 @@ function readLocalControllers(now: number) {
       settings.open(profile, player);
       break;
     }
-    if (player === me) {
-      if (pressed(bindings.pause)) {
-        if (joining) startMatch();
-        else if (!disconnect) togglePause();
-        break;
-      }
-      if (pressed(bindings.restart) && (paused || match.state.winner !== null)) { startMatch(); break; }
-    }
     const turn = Number(pressed(bindings.next)) - Number(pressed(bindings.previous));
-    // While joining, the tower buttons choose your spirit.
     if (joining && turn) {
       const ids = Object.keys(spiritList);
       localSpirits[player] = ids[(ids.indexOf(localSpirits[player]) + turn + ids.length) % ids.length];
-      restart();
+      preview(choice);
+      continue;
+    }
+    if (screen && player === menuOwner && (input.pressed.length || input.move)) {
+      if (pressed(bindings.pause) && joining) startMatch();
+      else if ((pressed(bindings.pause) || pressed(BACK_BUTTON)) && screen === 'match-menu' && !showingResult) resume();
+      else menu.handle(input.pressed, input.move);
       break;
     }
-    if (joining || disconnect || paused || match.state.winner !== null || !alive(match.state, player)) continue;
+    if (player === me) {
+      if (pressed(bindings.pause)) { matchMenu(); break; }
+      if (pressed(bindings.restart) && (paused || match.state.winner !== null)) { startMatch(); break; }
+    }
+    if (screen || disconnect || paused || match.state.winner !== null || !alive(match.state, player)) continue;
     const { width, height } = match.state;
     const { move, held } = input;
     if (pressed(bindings.mode)) {
@@ -701,6 +871,7 @@ function readLocalControllers(now: number) {
       queued.push({ type: 'build', player, tower: seat.selected, ...(walking(player) ? bodyCell(player) : seat.cursor) });
     }
   }
+  if (inLocalSetup()) drawSetup();
 }
 
 addEventListener('blur', suspendControllers);
@@ -708,68 +879,103 @@ document.addEventListener('visibilitychange', suspendControllers);
 
 // ---------- Online: the lobby and the connection ----------
 
-const lobby = $('lobby');
+const roomPicker = createMapPicker($('room-map') as HTMLSelectElement, $('room-mode') as HTMLSelectElement, (setup) => {
+  net?.send({ t: 'setup', ...setup });
+});
+
+function updateRoomStatus(text: string) {
+  roomStatus = text;
+  $('room-status').textContent = text;
+  if (screen === 'match-menu' && net) {
+    $('match-note').textContent = text || (!room?.host && match.state.winner !== null ? 'Waiting for the host to return everyone to the room.' : '');
+  }
+}
+
 function drawLobby() {
-  if (!room) return;
-  lobby.hidden = room.phase !== 'lobby';
-  $('room-code').textContent = roomCode!;
-  const roomMode = $('room-mode') as HTMLSelectElement;
-  showChoice(roomMode, room);
-  roomMode.disabled = !room.host;
-  ($('start') as HTMLButtonElement).hidden = !room.host;
-  $('lobby-note').textContent = room.host ? 'Empty seats are played by bots.' : 'Waiting for the host to start. Empty seats are played by bots.';
+  if (!room || room.phase !== 'lobby') return;
+  const firstUpdate = $('room-controls').hidden;
+  $('room-controls').hidden = false;
+  $('room-controls').inert = false;
+  roomPicker.show(room);
+  ($('room-map') as HTMLSelectElement).disabled = !room.host;
+  ($('room-mode') as HTMLSelectElement).disabled = !room.host;
+  $('start').hidden = !room.host;
+  const bots = botNote(room.seats.filter((seat) => !seat.name || !seat.online).length);
+  $('lobby-note').textContent = [seatNotice, room.host ? '' : 'Waiting for the host to start.', bots].filter(Boolean).join(' ');
   const list = $('seats');
+  const focused = list.contains(document.activeElement) ? document.activeElement?.id : null;
   list.replaceChildren();
   room.seats.forEach((seat, p) => {
-    const li = document.createElement('li');
-    li.style.borderColor = colorOf(p);
-    const teamOf = modes[room!.mode].teams[p];
-    li.append(Object.assign(document.createElement('b'), { textContent: seat.name ?? 'Bot' }), ` · team ${teamOf + 1}${seat.name && !seat.online ? ' · away' : ''}`);
+    const occupant = seat.name ? `${seat.name}${p === room!.you ? ' (you)' : ''}${seat.online ? '' : ' · away'}` : 'Bot';
+    const row = seatRow(list, p, modes[room!.mode].teams[p], occupant);
     if (p === room!.you) {
-      const choose = document.createElement('select');
-      choose.ariaLabel = 'Your spirit';
-      spiritOptions(choose);
-      choose.value = seat.spirit;
-      choose.onchange = () => net!.send({ t: 'spirit', spirit: choose.value });
-      li.append(choose);
-    } else li.append(` · ${spiritList[seat.spirit]?.label ?? seat.spirit}`);
-    if (p === room!.you) li.append(button('Stand up', () => net!.send({ t: 'sit', seat: null })));
-    else if (!seat.name) li.append(button('Sit here', () => net!.send({ t: 'sit', seat: p })));
-    list.append(li);
+      row.append(seatSpirit('room-spirit', 'Your spirit', seat.spirit, (spirit) => net!.send({ t: 'spirit', spirit })));
+      row.append(seatButton(p, 'Watch', null));
+    } else if (seat.name) row.append(` · ${spiritList[seat.spirit]?.label ?? seat.spirit}`);
+    if (!seat.name) row.append(seatButton(p, 'Sit here', p));
   });
+  if (focused) (document.getElementById(focused) ?? $('copy-link')).focus();
   $('watching').textContent = room.watching.length ? `Watching: ${room.watching.join(', ')}` : '';
+  if (screen !== 'lobby' || firstUpdate) showScreen('lobby', room.host ? 'copy-link' : 'name');
 }
-const button = (text: string, onclick: () => void) => Object.assign(document.createElement('button'), { textContent: text, onclick });
+
+function seatButton(p: Player, text: string, seat: number | null) {
+  return Object.assign(document.createElement('button'), {
+    id: `room-seat-${p}`,
+    textContent: text,
+    ariaLabel: `${text} · Seat ${p + 1}`,
+    onclick: () => { seatNotice = ''; net!.send({ t: 'sit', seat }); },
+  });
+}
 
 function onServer(m: ServerMessage) {
   if (m.t === 'room') {
     const spirits = m.seats.map((seat) => seat.spirit);
-    const lobbyChanged = !room || room.map !== m.map || room.mode !== m.mode || room.phase !== m.phase || room.seats.map((seat) => seat.spirit).join() !== spirits.join();
+    const lobbyChanged = !room || room.map !== m.map || room.mode !== m.mode || room.phase !== m.phase || room.seats.some((seat, p) => seat.spirit !== spirits[p]);
+    if (room && room.mode !== m.mode && room.you !== null && m.you === null) {
+      seatNotice = 'The host changed the format. Choose an open seat to play.';
+    } else if (m.you !== null) {
+      seatNotice = '';
+    }
     room = m;
     me = m.you ?? -1;
-    if (m.phase === 'lobby' && lobbyChanged && supports(m.map, m.mode)) {
+    if (m.phase === 'lobby' && lobbyChanged) {
       lock = null;
-      const preview = withSpirits(configFor(m), spirits);
-      show(new Match(preview), preview);
+      if (supports(m.map, m.mode)) {
+        const preview = withSpirits(configFor(m), spirits);
+        show(new Match(preview), preview);
+      }
     }
     else buildBadges();
     drawLobby();
   } else if (m.t === 'start') {
-    if (!supports(m.map, m.mode)) { say(`This room plays a map this version of the game doesn't have (${m.map}). Refresh the page to update.`, 1e6); return; }
+    if (!supports(m.map, m.mode)) {
+      updateRoomStatus(`This map is unavailable in this build (${m.map}). Refresh the page to update.`);
+      $('room-controls').hidden = true;
+      showScreen('lobby', 'leave-room');
+      return;
+    }
+    const reconnecting = !!lock;
     lock = new Lockstep(m, configFor(m));
+    owed = 0;
     show(lock.match, lock.config);
+    if (!reconnecting || screen !== 'match-menu') showScreen(null);
     say(me >= 0 ? 'Go! Space launches your troops; click an enemy castle (or press T) to aim.' : 'You are watching this match.', 6);
   } else if (m.t === 'turn') {
     lock?.receive(m);
   } else if (m.t === 'desync') {
     say('Out of sync with the other players. Please press "Copy bug report" and post it in a GitHub issue.', 1e6);
   } else if (m.t === 'error') {
-    say(m.message, 1e6);
-    lobby.hidden = true;
+    updateRoomStatus(m.message);
+    $('room-controls').hidden = true;
+    showScreen('lobby', 'leave-room');
   }
 }
 
 if (roomCode) {
+  $('room-code').textContent = roomCode;
+  updateRoomStatus('Connecting…');
+  showScreen('lobby', 'leave-room');
   let saved = '';
   try { saved = localStorage.getItem('name') ?? ''; } catch { /* no storage */ }
   const nameInput = $('name') as HTMLInputElement;
@@ -780,28 +986,42 @@ if (roomCode) {
     try { localStorage.setItem('name', nameInput.value); } catch { /* no storage */ }
     net!.send({ t: 'name', name: nameInput.value });
   };
-  fillMapPicker($('room-mode') as HTMLSelectElement, ({ map, mode }) => net!.send({ t: 'setup', map, mode }));
   $('start').onclick = () => net!.send({ t: 'start' });
   $('copy-link').onclick = async () => {
-    try { await navigator.clipboard.writeText(location.href); say('Link copied. Send it to your friends.'); }
+    try { await navigator.clipboard.writeText(location.href); updateRoomStatus('Invite link copied.'); }
     catch { prompt('Send your friends this link:', location.href); }
   };
-  for (const id of ['mode', 'spirit', 'pause', 'local']) $(id).hidden = true;
-  $('online').textContent = 'Leave room';
+  $('pause').hidden = true;
   net = connect(roomCode, nameInput.value, onServer, (connected, why) => {
-    if (!connected) say(why ? `${why}.` : 'Connection lost. Reconnecting…', why ? 1e6 : 30);
-    else if (performance.now() < messageUntil && $('message').textContent?.startsWith('Connection lost')) say('Back online.', 2);
+    if (connected) {
+      if (roomStatus.startsWith('Connection lost')) say('Back online.', 2);
+      updateRoomStatus('');
+    } else {
+      const text = why && why !== 'Disconnected' ? why : why ? roomStatus || why : 'Connection lost. Reconnecting…';
+      updateRoomStatus(text);
+      $('room-controls').inert = true;
+      if (why) {
+        $('room-controls').hidden = true;
+        lock = null;
+        showScreen('lobby', 'leave-room');
+      } else if (!screen) {
+        say(text, 1e6);
+      }
+    }
   });
   me = -1;
   show(match, config);
 } else {
   try {
-    // Remember the last map and mode. Older versions saved only the mode, so find a map for it.
     const map = localStorage.getItem('map'), mode = localStorage.getItem('mode');
-    if (map && mode && supports(map, mode)) choice = { map, mode };
-    else if (isMode(mode)) choice = { map: mapFor(mode), mode };
+    if (map && mode && supports(map, mode)) soloChoice = { map, mode };
+    else if (isMode(mode)) soloChoice = { map: mapFor(mode), mode };
   } catch { /* use the default */ }
-  restart();
+  goHome();
+  if (roomParam !== null) {
+    showScreen('online-menu', 'invite');
+    $('join-error').textContent = 'This invite has an invalid room code.';
+  }
 }
 
 // ---------- The loop ----------
@@ -817,9 +1037,10 @@ function loop(now: number) {
     if (!local) steerByMouse();
   }
   // The controller settings pause an offline game; online, the match carries on.
-  const suspended = !net && (paused || settings.active || joining || controllers.disconnected());
+  const suspended = !net && (paused || !!screen || settings.active || controllers.disconnected());
   if (lock) runOnline(seconds);
   else if (!net && !suspended) runOffline(seconds);
+  if ((!screen || (screen === 'match-menu' && !showingResult)) && match.state.winner !== null) matchMenu();
   draw(now, suspended ? 0 : seconds);
   requestAnimationFrame(loop);
 }
@@ -898,13 +1119,13 @@ function draw(now: number, seconds: number) {
   const ok = me >= 0 && (!!own || !checkBuild(s, config, me, selected, aimCell?.x ?? -1, aimCell?.y ?? -1));
   for (let p = 0; p < PLAYER_COLORS.length; p++) {
     if (local && p < seats.length) continue;
-    const active = !local && p === me;
+    const active = !screen && !local && p === me;
     view.highlight(p, active ? aimCell : null, ok, def.kind === 'shooter' ? def.range / 1000 : 0, active && target >= 0 ? s.bases[target] : -1);
   }
-  const locals: LocalSpirit[] = local
+  const locals: LocalSpirit[] = screen ? [] : local
     ? seats.flatMap((seat, player) => (human(player) ? [{ player, wisp: walking(player) ? null : seat.cursor }] : []))
     : me >= 0 ? [{ player: me, wisp: walking() ? null : aimCell }] : [];
-  view.draw(s, config, seconds, local || me < 0 ? null : me, locals);
+  view.draw(s, config, seconds, screen || local || me < 0 ? null : me, locals);
 }
 function drawLocalSeat(p: Player, el: HTMLElement, text: HTMLElement) {
   const s = match.state;
@@ -921,11 +1142,11 @@ function drawLocalSeat(p: Player, el: HTMLElement, text: HTMLElement) {
   const aim = occupied && seat.target >= 0 ? ` · Aim: ${name(seat.target)}` : '';
   text.textContent = alive(s, p) ? `♥ ${s.baseHealth[p]}${gold} · ⚔ ${armyText(s.garrison[p])}${selection}${aim}` : 'fallen';
   el.classList.toggle('fallen', !alive(s, p));
-  const cell = occupied && alive(s, p) ? (walking(p) ? bodyCell(p) : seat.cursor) : null;
+  const cell = !screen && occupied && alive(s, p) ? (walking(p) ? bodyCell(p) : seat.cursor) : null;
   const own = cell && s.towers.find((t) => t.player === p && t.cell === cell.y * s.width + cell.x);
   const def = config.content.towers[own ? own.id : tower];
   const ok = !!cell && (!!own || !checkBuild(s, config, p, tower, cell.x, cell.y));
-  view.highlight(p, cell, ok, def.kind === 'shooter' ? def.range / 1000 : 0, occupied && seat.target >= 0 ? s.bases[seat.target] : -1);
+  view.highlight(p, cell, ok, def.kind === 'shooter' ? def.range / 1000 : 0, !screen && occupied && seat.target >= 0 ? s.bases[seat.target] : -1);
 }
 
 requestAnimationFrame(loop);
