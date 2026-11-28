@@ -1,35 +1,50 @@
 {
   "name": "Drowned Woods",
-  "description": "A flooded wood split by a deep channel. One causeway crosses it, and nobody can build on it; mazes are built out over the shallows, where troops wade at half speed.",
+  "description": "A flooded wood split by a deep channel, crossed by one causeway that nobody can build on. Wind the sluice open and its gate cuts the road: the channel drops, two fords surface, and troops must wade the shallows, where mazes are built.",
   "modes": [
     "duel"
   ],
   "startingTowers": [
-    {
-      "player": 0,
-      "id": "barracks",
-      "x": 2,
-      "y": 4
-    },
-    {
-      "player": 1,
-      "id": "barracks",
-      "x": 19,
-      "y": 7
-    }
+    { "player": 0, "id": "barracks", "x": 2, "y": 4 },
+    { "player": 1, "id": "barracks", "x": 19, "y": 7 }
   ],
   "rows": [
     "TT...,,,,~~~~,,,,...TT",
     "T...,,,,,,~~,,,,,,...T",
-    "..#.,,TT,,~~,,,,,,....",
+    "..#.,,TT,,~~,,TT,,....",
     "....,,,,,,~~,,,,,,....",
     "....,,,,,,~~,,,,,,....",
     "1..================...",
     "...================..2",
     "....,,,,,,~~,,,,,,....",
     "....,,,,,,~~,,,,,,....",
-    "....,,,,,,~~,,TT,,.#..",
+    "....,,TT,,~~,,TT,,.#..",
     "T...,,,,,,~~,,,,,,...T",
     "TT...,,,,~~~~,,,,...TT"
+  ],
+  "machines": [
+    {
+      "kind": "sluice",
+      "at": [
+        { "x": 10, "y": 5 },
+        { "x": 11, "y": 5 },
+        { "x": 10, "y": 6 },
+        { "x": 11, "y": 6 }
+      ],
+      "opened": [
+        "----------------------",
+        "----------------------",
+        "----------,,----------",
+        "----------------------",
+        "----------------------",
+        "----------~~----------",
+        "----------~~----------",
+        "----------------------",
+        "----------------------",
+        "----------,,----------",
+        "----------------------",
+        "----------------------"
+      ]
+    }
   ]
 }

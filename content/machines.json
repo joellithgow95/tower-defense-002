@@ -1,0 +1,3 @@
+{
+  "sluice": { "label": "Sluice", "crankTicks": 360, "slipTicks": 720, "settleTicks": 1800 }
+}

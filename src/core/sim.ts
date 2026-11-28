@@ -3,7 +3,7 @@
  * Same config + same actions on the same ticks = the same match, on any machine.
  * Keep it that way: whole numbers only, and no Math.random, Date, sin, cos or sqrt.
  */
-import { blockedCells, cellCosts, distances, neighbours, nextStep, terrainAt, terrainFromRows, terrainIds } from './grid';
+import { blockedCells, cellCosts, distances, machineCells, neighbours, nextStep, terrainAt, terrainFromRows, terrainIds, terrainWith } from './grid';
 import type { Action, Config, GameEvent, Player, Refusal, Spirit, SpiritDef, State, Tower, Troop } from './types';
 
 export const TICKS_PER_SECOND = 60;
@@ -51,11 +51,13 @@ export function createMatch(cfg: Config): State {
     departures: each(() => []),
     departTimer: each(() => 0),
     spirits: [],
+    // Every machine starts closed: the board as the map's rows draw it.
+    machines: (map.machines ?? []).map(() => ({ turn: 0, open: false, settle: 0 })),
     nextUid: 1, winner: null,
   };
   // Every spirit starts standing on its castle, walking. Fixed key order, so fingerprints match.
   const ids = spirits ?? defaultSpirits(teams.length);
-  s.spirits = bases.map((cell, p): Spirit => ({ id: ids[p], mode: 'walk', x: (cell % width) * CELL, y: Math.floor(cell / width) * CELL, dx: 0, dy: 0, wispCell: cell }));
+  s.spirits = bases.map((cell, p): Spirit => ({ id: ids[p], mode: 'walk', x: (cell % width) * CELL, y: Math.floor(cell / width) * CELL, dx: 0, dy: 0, wispCell: cell, hold: null }));
   for (const t of map.startingTowers) addTower(s, content, t.id, t.player, t.y * width + t.x);
   return s;
 }
@@ -122,12 +124,18 @@ export function inReach(s: State, cfg: Config, player: Player, cell: number): bo
   return dx * dx + dy * dy <= reach * reach;
 }
 
+/** Is any of machine `i`'s cells within reach of `player`'s spirit? */
+export const machineInReach = (s: State, cfg: Config, player: Player, i: number) =>
+  (cfg.map.machines?.[i]?.at ?? []).some(({ x, y }) => inReach(s, cfg, player, y * s.width + x));
+
+/** The machine with a cell at x, y, or -1. */
+export const machineAt = (cfg: Config, x: number, y: number) => (cfg.map.machines ?? []).findIndex((m) => m.at.some((c) => c.x === x && c.y === y));
+
 /**
  * What a walking spirit can act on from where it stands, nearest first (the castle first on a tie).
- * Empty in cursor mode. Nothing acts on this list yet: it is the hook for walk-mode interactions.
- * Map machinery (sluices, calling stones) joins it as a new `kind` with its own action, gated by `inReach`.
+ * Empty in cursor mode. A machine is listed by its nearest cell in reach; the `hold` action cranks it.
  */
-export type Reachable = { kind: 'castle'; cell: number } | { kind: 'building'; cell: number };
+export type Reachable = { kind: 'castle'; cell: number } | { kind: 'building'; cell: number } | { kind: 'machine'; cell: number; machine: number };
 export function withinReach(s: State, cfg: Config, player: Player): Reachable[] {
   const sp = s.spirits[player];
   if (sp.mode !== 'walk' || !alive(s, player)) return [];
@@ -137,9 +145,17 @@ export function withinReach(s: State, cfg: Config, player: Player): Reachable[] 
   for (const t of s.towers) {
     if (t.player === player && t.demolish === 0 && inReach(s, cfg, player, t.cell)) found.push({ kind: 'building', cell: t.cell, d: distance(t.cell) });
   }
+  (cfg.map.machines ?? []).forEach((m, machine) => {
+    let best: { kind: 'machine'; cell: number; machine: number; d: number } | null = null;
+    for (const { x, y } of m.at) {
+      const cell = y * s.width + x;
+      if (inReach(s, cfg, player, cell) && (!best || distance(cell) < best.d)) best = { kind: 'machine', cell, machine, d: distance(cell) };
+    }
+    if (best) found.push(best);
+  });
   // A stable sort, and the castle went in first, so ties keep it in front.
   found.sort((a, b) => a.d - b.d);
-  return found.map(({ kind, cell }) => ({ kind, cell }));
+  return found.map(({ d: _, ...thing }) => thing);
 }
 
 /** Route costs to every castle, for one board layout. */
@@ -176,7 +192,82 @@ export function checkBuild(s: State, cfg: Config, player: Player, id: string, x:
   }
   // A troop walking into the new building turns back to where it came from, so its route starts there.
   if (s.troops.some((t) => alive(s, t.target) && !reaches(t.to === cell ? t.from : t.to, t.target))) return 'blocks-route';
+
+  // A machine can change the board, so the castles must keep their routes with each machine in its other state too.
+  // Otherwise a wall that is harmless now could jam a sluice for good (docs/gameplay/sluice.md).
+  for (let i = 0; i < s.machines.length; i++) {
+    const other = { ...s, terrain: terrainWith(s, cfg, i, !s.machines[i].open) };
+    const otherBlocked = blockedCells(other, cfg);
+    otherBlocked[cell] = true;
+    const otherCost = cellCosts(other, cfg);
+    const otherTo = castleDistances(other, otherBlocked, otherCost);
+    for (const p of players(s)) {
+      for (const q of players(s)) {
+        if (p < q && alive(s, p) && alive(s, q) && enemies(s, p, q) && nextStep(other, s.bases[p], s.bases[q], otherTo[q], otherCost) === null) return 'blocks-sluice';
+      }
+    }
+  }
   return null;
+}
+
+/** The only way terrain changes during a match. The view sees the event; routes see it on the same tick. */
+export function setTerrain(s: State, cell: number, kind: number, events: GameEvent[]) {
+  s.terrain[cell] = kind;
+  events.push({ type: 'terrain', cell, kind });
+}
+
+/**
+ * Change machine `i` to its other state, if that leaves every route open ("water holds back").
+ * The whole machine changes at once, or not at all, so no half-changed board is ever seen.
+ * Build checks already keep the castles' routes open in both states; this also waits for a troop
+ * that could only get out through cells about to close.
+ */
+function flipMachine(s: State, cfg: Config, i: number, events: GameEvent[]): boolean {
+  const m = s.machines[i];
+  const next = { ...s, terrain: terrainWith(s, cfg, i, !m.open) };
+  const blocked = blockedCells(next, cfg), cost = cellCosts(next, cfg), toCastles = castleDistances(next, blocked, cost);
+  const reaches = (from: number, q: Player) => from === s.bases[q] || nextStep(next, from, s.bases[q], toCastles[q], cost) !== null;
+  for (const p of players(s)) {
+    for (const q of players(s)) {
+      if (p < q && alive(s, p) && alive(s, q) && enemies(s, p, q) && !reaches(s.bases[p], q)) return false;
+    }
+  }
+  // A troop heading into a cell that closes turns back, so its route starts where it came from.
+  if (s.troops.some((t) => alive(s, t.target) && !reaches(blocked[t.to] && !blocked[t.from] ? t.from : t.to, t.target))) return false;
+  for (const c of machineCells(cfg, i)) {
+    const kind = m.open ? c.closed : c.opened;
+    if (s.terrain[c.cell] !== kind) setTerrain(s, c.cell, kind, events);
+  }
+  m.open = !m.open;
+  m.settle = cfg.content.machines[cfg.map.machines![i].kind].settleTicks;
+  events.push({ type: 'machine', machine: i, open: m.open });
+  return true;
+}
+
+/**
+ * Turn each machine's wheel by the spirits holding it: each hand pushes one way, allies add up, and equal hands stall.
+ * With nobody holding, it slips back toward the state it is in. Whole numbers: a hand moves it `slipTicks` a tick and
+ * slipping `crankTicks`, so one hand takes exactly `crankTicks` ticks and a full slip exactly `slipTicks`.
+ */
+function runMachines(s: State, cfg: Config, events: GameEvent[]) {
+  s.machines.forEach((m, i) => {
+    const def = cfg.content.machines[cfg.map.machines![i].kind];
+    const full = def.crankTicks * def.slipTicks;
+    let hands = 0, net = 0;
+    for (const p of players(s)) {
+      const sp = s.spirits[p];
+      if (!sp.hold || sp.hold.machine !== i) continue;
+      // Walked out of reach, took off as the wisp, or fell: the hand comes off.
+      if (!alive(s, p) || sp.mode !== 'walk' || !machineInReach(s, cfg, p, i)) { sp.hold = null; continue; }
+      hands++;
+      net += sp.hold.way;
+    }
+    if (m.settle > 0) { m.settle--; return; }
+    if (!hands) m.turn = m.open ? Math.min(full, m.turn + def.crankTicks) : Math.max(0, m.turn - def.crankTicks);
+    else m.turn = Math.min(full, Math.max(0, m.turn + net * def.slipTicks));
+    // At the far end it changes, unless that would wall someone in: then it waits there, juddering, and tries again.
+    if (m.open ? m.turn === 0 : m.turn === full) flipMachine(s, cfg, i, events);
+  });
 }
 
 function apply(s: State, cfg: Config, a: Action, events: GameEvent[]) {
@@ -184,6 +275,8 @@ function apply(s: State, cfg: Config, a: Action, events: GameEvent[]) {
   if (!(a.player in s.bases)) return refuse('knocked-out');
   const spirit = s.spirits[a.player];
   if (a.type === 'build') {
+    // A body at the wheel has its hands full.
+    if (spirit.hold) return refuse('holding');
     const reason = checkBuild(s, cfg, a.player, a.tower, a.x, a.y);
     if (reason) return refuse(reason);
     const cell = a.y * s.width + a.x;
@@ -200,9 +293,10 @@ function apply(s: State, cfg: Config, a: Action, events: GameEvent[]) {
   if (a.type === 'spirit-mode') {
     if (a.mode !== 'walk' && a.mode !== 'cursor') return refuse('bad-move');
     spirit.mode = a.mode;
-    // The body rests while the wisp flies, so it doesn't drift off.
+    // The body rests while the wisp flies, so it doesn't drift off, and it lets go of any wheel.
     spirit.dx = 0;
     spirit.dy = 0;
+    spirit.hold = null;
     return;
   }
   if (a.type === 'spirit-move') {
@@ -210,6 +304,21 @@ function apply(s: State, cfg: Config, a: Action, events: GameEvent[]) {
     if (spirit.mode !== 'walk') return refuse('needs-walk');
     spirit.dx = a.x;
     spirit.dy = a.y;
+    // Walking off lets go of the wheel; a stop doesn't.
+    if (a.x || a.y) spirit.hold = null;
+    return;
+  }
+  if (a.type === 'hold') {
+    if (![-1, 0, 1].includes(a.way)) return refuse('bad-move');
+    if (a.way === 0) { spirit.hold = null; return; }
+    if (spirit.mode !== 'walk') return refuse('needs-walk');
+    const machine = Number.isInteger(a.x) && Number.isInteger(a.y) ? machineAt(cfg, a.x, a.y) : -1;
+    if (machine < 0) return refuse('no-machine');
+    if (!machineInReach(s, cfg, a.player, machine)) return refuse('out-of-reach');
+    spirit.hold = { machine, way: a.way };
+    // Holding the wheel means standing at it.
+    spirit.dx = 0;
+    spirit.dy = 0;
     return;
   }
   // Launching and selling work in either mode, from anywhere: the screen does them from the wisp's side.
@@ -380,6 +489,7 @@ function knockOut(s: State, p: Player, events: GameEvent[]) {
   for (const id of Object.keys(s.garrison[p])) s.garrison[p][id] = 0;
   s.spirits[p].dx = 0;
   s.spirits[p].dy = 0;
+  s.spirits[p].hold = null;
   events.push({ type: 'knocked-out', player: p });
 }
 
@@ -408,7 +518,9 @@ export function step(s: State, cfg: Config, actions: Action[] = []): GameEvent[]
   s.towers = s.towers.filter((t) => !sold.has(t.uid));
 
   moveSpirits(s, cfg);
-  // Routes are found afresh every tick, so a new building (or, later, changed terrain) re-routes every troop at once.
+  // After the bodies move (so reach is current) and before routes are found (so a change re-routes everyone this tick).
+  runMachines(s, cfg, events);
+  // Routes are found afresh every tick, so a new building or changed terrain re-routes every troop at once.
   const blocked = blockedCells(s, cfg);
   const cost = cellCosts(s, cfg);
   const toCastles = castleDistances(s, blocked, cost);

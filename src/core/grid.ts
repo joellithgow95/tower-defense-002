@@ -34,6 +34,39 @@ export function cellCosts(s: State, cfg: Config): number[] {
   return s.terrain.map((k) => costs[k]);
 }
 
+/** Each machine's changed cells, worked out once per map. Not part of the state, so it can't affect fingerprints. */
+const machineCache = new WeakMap<object, { cell: number; closed: number; opened: number }[][]>();
+
+/**
+ * The cells machine `i` changes: each one's kind when the machine is closed (from the map's rows) and when it is open
+ * (from its `opened` layer), in cell order.
+ */
+export function machineCells(cfg: Config, i: number): { cell: number; closed: number; opened: number }[] {
+  let all = machineCache.get(cfg.map);
+  if (!all) {
+    const closed = terrainFromRows(cfg, cfg.map.rows);
+    const ids = terrainIds(cfg);
+    const byLetter = new Map(ids.map((id, k) => [cfg.content.terrain[id].letter, k]));
+    all = (cfg.map.machines ?? []).map((m) => {
+      const out: { cell: number; closed: number; opened: number }[] = [];
+      [...m.opened.join('')].forEach((ch, cell) => {
+        const kind = byLetter.get(ch);
+        if (ch !== '-' && kind !== undefined) out.push({ cell, closed: closed[cell], opened: kind });
+      });
+      return out;
+    });
+    machineCache.set(cfg.map, all);
+  }
+  return all[i] ?? [];
+}
+
+/** A copy of the board's terrain with machine `i` drawn open or closed. Changes nothing. */
+export function terrainWith(s: State, cfg: Config, i: number, open: boolean): number[] {
+  const terrain = s.terrain.slice();
+  for (const c of machineCells(cfg, i)) terrain[c.cell] = open ? c.opened : c.closed;
+  return terrain;
+}
+
 /** Terrain troops can't cross, towers and castles. */
 export function blockedCells(s: State, cfg: Config): boolean[] {
   const walk = terrainIds(cfg).map((id) => cfg.content.terrain[id].troops);

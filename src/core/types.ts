@@ -38,6 +38,31 @@ export interface SpiritDef {
   /** Percent of normal health for its troops; 100 if left out. */
   troopHealthPercent?: number;
 }
+/**
+ * A kind of map machine, from content/machines.json. See docs/gameplay/sluice.md.
+ * The wheel's position runs from 0 (closed) to `crankTicks × slipTicks` (open), so every number stays whole.
+ */
+export interface MachineDef {
+  label: string;
+  /** Ticks for one spirit alone to turn it from one state to the other. */
+  crankTicks: number;
+  /** Ticks for a fully wound wheel, left alone, to slip back to the state it is in. */
+  slipTicks: number;
+  /** Ticks after a change before the wheel will turn again. */
+  settleTicks: number;
+}
+/** A machine on a map: its kind, the cells you crank it from, and what changes when it opens. */
+export interface MapMachine {
+  /** An id in content/machines.json. */
+  kind: string;
+  /** The machine's own cells. A walking spirit within reach of any of them can crank it. */
+  at: { x: number; y: number }[];
+  /**
+   * A layer the same size as the map's rows: "-" for a cell that doesn't change, or the terrain letter it becomes
+   * when the machine is open. Closed, every cell is as `rows` draws it. The match starts closed.
+   */
+  opened: string[];
+}
 export interface MapDef {
   /** The map's file name in content/maps/ without ".json". Filled in when the map is loaded, so replays and bug reports say which map they were on. */
   id?: string;
@@ -49,6 +74,8 @@ export interface MapDef {
   modes?: string[];
   startingTowers: { player: Player; id: string; x: number; y: number }[];
   rows: string[];
+  /** Machines such as the sluice, in a fixed order: `State.machines[i]` is `machines[i]`. */
+  machines?: MapMachine[];
 }
 /**
  * A kind of cell: ground, rock, shallows, deep water... from content/terrain.json. See docs/gameplay/terrain.md.
@@ -65,7 +92,7 @@ export interface TerrainDef {
   /** May towers be built on it? */
   build: boolean;
 }
-export interface Content { troops: Record<string, TroopDef>; towers: Record<string, TowerDef>; spirits: Record<string, SpiritDef>; terrain: Record<string, TerrainDef> }
+export interface Content { troops: Record<string, TroopDef>; towers: Record<string, TowerDef>; spirits: Record<string, SpiritDef>; terrain: Record<string, TerrainDef>; machines: Record<string, MachineDef> }
 /** `teams[p]` is player p's team, one entry per castle on the map. [0, 1, 2] is a free-for-all; [0, 0, 1] is two against one. */
 /** `spirits[p]` is player p's spirit id; left out, players alternate Wisp, Mire, Wisp, Mire. */
 export interface Config { map: MapDef; rules: Rules; content: Content; teams: number[]; spirits?: string[] }
@@ -78,7 +105,12 @@ export type Action =
   /** Hold a direction while walking: x and y are -1, 0 or 1. Sent when it changes, not every tick. */
   | { type: 'spirit-move'; player: Player; x: number; y: number }
   /** Walk on the board, or fly as a wisp to build. */
-  | { type: 'spirit-mode'; player: Player; mode: SpiritMode };
+  | { type: 'spirit-mode'; player: Player; mode: SpiritMode }
+  /**
+   * Hold a machine's wheel while walking: x, y is any of its cells. `way` 1 pushes it toward open, -1 toward closed,
+   * and 0 lets go. It sets the hold rather than toggling it, so a repeated message changes nothing.
+   */
+  | { type: 'hold'; player: Player; x: number; y: number; way: number };
 
 export type SpiritMode = 'walk' | 'cursor';
 /**
@@ -86,7 +118,16 @@ export type SpiritMode = 'walk' | 'cursor';
  * In cursor mode the body rests there and the wisp flies; `wispCell` is the last cell the wisp built on.
  * Switching back to walk puts you back in the body, wherever the wisp was.
  */
-export interface Spirit { id: string; mode: SpiritMode; x: number; y: number; dx: number; dy: number; wispCell: number }
+export interface Spirit {
+  id: string; mode: SpiritMode; x: number; y: number; dx: number; dy: number; wispCell: number;
+  /** The machine this spirit's body is holding, and which way it pushes (1 open, -1 closed); null when not holding. */
+  hold: { machine: number; way: number } | null;
+}
+/**
+ * A map machine in play. `turn` runs from 0 (closed) to its kind's `crankTicks × slipTicks` (open);
+ * the cells change when it reaches the far end. `settle` counts down after a change, while the wheel won't turn.
+ */
+export interface Machine { turn: number; open: boolean; settle: number }
 
 export interface Tower { uid: number; id: string; player: Player; cell: number; timer: number; /** 0 = standing */ demolish: number }
 /** A troop is always on the edge from one cell to a neighbour; progress runs 0..CELL. */
@@ -97,7 +138,8 @@ export interface Departure { id: string; target: Player }
 export type Refusal =
   | 'game-over' | 'knocked-out' | 'unknown-tower' | 'outside' | 'not-your-land' | 'near-enemy-castle' | 'occupied' | 'no-gold'
   | 'blocks-route' | 'nothing-to-sell' | 'empty-garrison' | 'bad-target'
-  | 'not-in-kit' | 'needs-walk' | 'out-of-reach' | 'bad-move' | 'cant-build-here';
+  | 'not-in-kit' | 'needs-walk' | 'out-of-reach' | 'bad-move' | 'cant-build-here'
+  | 'no-machine' | 'blocks-sluice' | 'holding';
 
 export type GameEvent =
   | { type: 'shot'; from: number; target: number; x: number; y: number }
@@ -106,7 +148,11 @@ export type GameEvent =
   | { type: 'trained'; player: Player; troop: string }
   | { type: 'launched'; player: Player; target: Player; count: number }
   | { type: 'knocked-out'; player: Player }
-  | { type: 'refused'; action: Action; reason: Refusal };
+  | { type: 'refused'; action: Action; reason: Refusal }
+  /** A machine changed state: its cells have just changed. */
+  | { type: 'machine'; machine: number; open: boolean }
+  /** A cell changed kind (an index into content/terrain.json). */
+  | { type: 'terrain'; cell: number; kind: number };
 
 /** Everything per player is an array indexed by player number. */
 export interface State {
@@ -128,6 +174,8 @@ export interface State {
   departures: Departure[][];
   departTimer: number[];
   spirits: Spirit[];
+  /** One per map machine, in the map file's order. */
+  machines: Machine[];
   nextUid: number;
   /** The winning team, once only one team has a castle standing. */
   winner: number | 'draw' | null;

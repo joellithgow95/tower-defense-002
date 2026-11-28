@@ -121,6 +121,25 @@ describe('online play', () => {
     expect(fingerprint(a.state)).toBe(fingerprint(b.state));
   });
 
+  it('carries holding the sluice wheel to every browser, cleaning a malformed way', () => {
+    const room = new RoomCore(seeded(8));
+    const [a, b] = [new FakeBrowser('a', room), new FakeBrowser('b', room)];
+    a.connect(); b.connect();
+    a.send({ t: 'setup', map: 'drowned-woods', mode: 'duel' });
+    a.send({ t: 'start' });
+    for (const x of [a, b]) x.catchUp();
+    // Walk player 0 east along the causeway until the gate is in reach, then take hold (5 is cleaned to 1).
+    a.send({ t: 'action', action: { type: 'spirit-move', player: 0, x: 1, y: 0 } });
+    for (let turn = 0; turn < 60 && a.state.spirits[0].x < 8.6 * 60_000; turn++) { room.turn(); a.catchUp(); b.catchUp(); }
+    a.send({ t: 'action', action: { type: 'spirit-move', player: 0, x: 0, y: 0 } });
+    a.send({ t: 'action', action: { type: 'hold', player: 0, x: 10, y: 5, way: 5 } });
+    a.send({ t: 'action', action: { type: 'hold', player: 0, x: 'ten' as unknown as number, y: 5, way: 1 } });
+    for (let turn = 0; turn < 70; turn++) { room.turn(); a.catchUp(); b.catchUp(); }
+    for (const x of [a, b]) expect(x.state.machines[0].open).toBe(true);
+    expect(fingerprint(a.state)).toBe(fingerprint(b.state));
+    expect([a, b].some((x) => x.desync)).toBe(false);
+  });
+
   it('keeps existing seats on format changes and fills holes before dropping players', () => {
     const room = new RoomCore(seeded(7));
     const [a, b, c, d] = ['a', 'b', 'c', 'd'].map((id) => new FakeBrowser(id, room));
