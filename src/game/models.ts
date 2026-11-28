@@ -198,56 +198,122 @@ export function rockModel(seed: number) {
 }
 
 
-// Terrain: water sits a little below the ground, so towers and troops stand in it. See docs/gameplay/terrain.md.
-const waters = new Map<number, THREE.MeshLambertMaterial>();
-const water = (color: number, opacity: number) => {
-  let m = waters.get(color);
-  if (!m) waters.set(color, (m = new THREE.MeshLambertMaterial({ color, transparent: true, opacity, depthWrite: false })));
-  return m;
-};
-const MUD = 0x6b6446, DEEP_BED = 0x243b4a, REED = 0x9bb05a, PLANK = 0x9a7a52, DEAD_WOOD = 0x7d776b;
+// Drowned Woods: opaque, layered colours suggest submerged surfaces without
+// transparent sorting issues. All heights are visual; the board origin stays y=0.
+const WET_PEAT = 0x929d69, WET_SILT = 0x899e89, SHALLOW = 0xa5bdb0;
+const CHANNEL = 0x354f55, PAVING = 0xc5bda2, SILVERWOOD = 0xbfb8a6;
+const SEDGE = 0x687d49, CATTAIL = 0x8e7550;
 
-/** A flat sheet of water at height `y`. */
-function surface(group: THREE.Group, color: number, opacity: number, y: number) {
-  const mesh = new THREE.Mesh(geo('water', () => new THREE.PlaneGeometry(1, 1)), water(color, opacity));
-  mesh.rotation.x = -Math.PI / 2;
-  mesh.position.y = y;
-  group.add(mesh);
+function wetDetail(g: THREE.Group, geometry: THREE.BufferGeometry, color: number,
+  x: number, y: number, z: number) {
+  const mesh = part(g, geometry, color, x, y, z);
+  mesh.castShadow = false;
+  return mesh;
 }
-/** A muddy bed with shallow water over it, and a few reeds. */
-function shallowsBase(g: THREE.Group, seed: number, reeds: number) {
-  part(g, box(1, 0.3, 1), MUD, 0, -0.27, 0).castShadow = false;
-  surface(g, 0x7cc0c8, 0.7, -0.04);
-  for (let i = 0; i < reeds; i++) {
-    const a = seed * 2.39 + i * 2.1, h = 0.22 + ((seed + i) % 3) * 0.06;
-    part(g, box(0.03, h, 0.03), REED, Math.cos(a) * 0.34, h / 2 - 0.05, Math.sin(a) * 0.34);
+
+function wetPlane(g: THREE.Group, color: number, y: number, w = 1, d = 1, x = 0, z = 0) {
+  const mesh = wetDetail(g, geo(`wet-plane-${w}-${d}`, () => new THREE.PlaneGeometry(w, d)), color, x, y, z);
+  mesh.rotation.x = -Math.PI / 2;
+  return mesh;
+}
+
+function sedges(g: THREE.Group, x: number, z: number, seed: number, height: number) {
+  for (let i = 0; i < 3; i++) {
+    const a = seed * 2.39 + i * 2.1;
+    const blade = wetDetail(g, cone(0.025, height, 3), i === 1 ? YOUNG_MOSS : SEDGE,
+      x + Math.cos(a) * 0.045, height / 2 - 0.035, z + Math.sin(a) * 0.045);
+    blade.rotation.z = (i - 1) * 0.24;
+  }
+  if (height > 0.2) {
+    wetDetail(g, tube(0.013, 0.014, 0.055, 4), CATTAIL, x, height - 0.035, z);
   }
 }
 
-/**
- * The model for one cell of terrain, or null for ground (the view draws its tiles itself).
- * `seed` varies each cell's details; it is only for looks.
- */
-export function terrainModel(kind: string, seed: number): THREE.Group | null {
+function peatBase(g: THREE.Group, seed: number, edge: boolean) {
+  part(g, box(1, 0.3, 1), seed % 4 === 0 ? 0xa0aa77 : WET_PEAT, 0, -0.15, 0).castShadow = false;
+  if (seed % 3 === 0) {
+    const patch = wetPlane(g, PEAT, 0.001, 0.23, 0.13, -0.3, 0.25);
+    patch.rotation.z = seed % 5;
+  }
+  if (edge && seed % 2 === 0) sedges(g, 0.34, -0.31, seed, 0.11);
+}
+
+function shallowsBase(g: THREE.Group, seed: number, edge: boolean) {
+  part(g, box(1, 0.3, 1), PEAT, 0, -0.34, 0).castShadow = false;
+  wetPlane(g, SHALLOW, -0.04);
+  // Flat, muted bed markings are painted through the water, never stepping stones.
+  if (seed % 4 === 0) {
+    wetPlane(g, WET_SILT, -0.039, 0.32, 0.20, -0.23, 0.18);
+    wetPlane(g, 0xa0ad99, -0.038, 0.29, 0.12, 0.20, -0.16);
+  }
+  if (seed % 5 === 0) wetPlane(g, 0xdfe7d7, -0.037, 0.24, 0.018, 0.22, 0.30);
+  if (edge && seed % 2 === 0) {
+    sedges(g, -0.34, -0.31, seed, 0.24);
+    const pad = wetDetail(g, tube(0.075, 0.075, 0.012, 5), MOSS, 0.31, -0.027, 0.29);
+    pad.rotation.y = seed;
+  }
+}
+
+function wetRock(g: THREE.Group, seed: number) {
+  const stone = part(g, lump(0.38), 0x858a80, 0, 0.24, 0);
+  stone.scale.set(1, 0.88, 0.86);
+  stone.rotation.y = seed;
+  const cap = part(g, lump(0.29), MOSS, -0.035, 0.47, 0.02);
+  cap.scale.set(0.95, 0.25, 0.82);
+  part(g, lump(0.15), 0xa3a79a, 0.29, 0.12, 0.18);
+  sedges(g, -0.34, 0.26, seed, 0.24);
+  sedges(g, 0.28, -0.32, seed + 1, 0.19);
+}
+
+function drownedTree(g: THREE.Group, seed: number) {
+  const height = 0.82 + (seed % 3) * 0.12;
+  const trunk = part(g, tube(0.065, 0.14, height, 5), SILVERWOOD, 0, height / 2 - 0.04, 0);
+  trunk.rotation.z = ((seed % 5) - 2) * 0.035;
+  const branches = seed % 3 === 0 ? 1 : 2;
+  for (let i = 0; i < branches; i++) {
+    const a = seed * 2.39 + i * Math.PI;
+    const branch = part(g, tube(0.018, 0.055, 0.34, 4), 0x9e9788,
+      Math.cos(a) * 0.12, height * (0.55 + i * 0.13), Math.sin(a) * 0.12);
+    branch.rotation.z = -Math.cos(a) * 0.85;
+    branch.rotation.x = Math.sin(a) * 0.85;
+  }
+  for (let i = 0; i < 3; i++) {
+    const a = seed + i * 2.1;
+    const root = part(g, box(0.065, 0.065, 0.28), 0x9e9788,
+      Math.sin(a) * 0.13, -0.005, Math.cos(a) * 0.13);
+    root.rotation.y = a;
+  }
+  const moss = wetDetail(g, lump(0.12), MOSS, 0.07, 0.035, 0.04);
+  moss.scale.set(1.2, 0.45, 1.0);
+  sedges(g, -0.32, 0.29, seed, 0.20);
+}
+
+/** Stone foundation beneath a shallow-water tower. The deck meets its existing origin. */
+export function shallowFoundationModel() {
   const g = new THREE.Group();
-  if (kind === 'shallows') shallowsBase(g, seed, 3);
+  part(g, box(0.90, 0.15, 0.90), 0x858a80, 0, -0.085, 0);
+  part(g, box(0.94, 0.035, 0.94), 0xb1b2a0, 0, -0.0125, 0);
+  return g;
+}
+
+/** Existing kinds and seed interface; optional wetland context preserves other maps. */
+export function terrainModel(kind: string, seed: number, wetland = false, edge = false): THREE.Group | null {
+  const g = new THREE.Group();
+  if (kind === 'ground' && wetland) peatBase(g, seed, edge);
+  else if (kind === 'rock' && wetland) { peatBase(g, seed, false); wetRock(g, seed); }
+  else if (kind === 'shallows') shallowsBase(g, seed, edge);
   else if (kind === 'deep') {
-    part(g, box(1, 0.3, 1), DEEP_BED, 0, -0.45, 0).castShadow = false;
-    surface(g, 0x2f6f99, 0.85, -0.08);
+    part(g, box(1, 0.3, 1), 0x243b4a, 0, -0.45, 0).castShadow = false;
+    wetPlane(g, CHANNEL, -0.04);
   } else if (kind === 'causeway') {
-    shallowsBase(g, seed, 0);
-    // Planks across the way, on two beams.
-    for (const z of [-0.33, 0, 0.33]) part(g, box(0.96, 0.05, 0.28), PLANK, 0, 0.0, z);
-    for (const x of [-0.42, 0.42]) part(g, box(0.08, 0.12, 0.98), WOOD, x, -0.06, 0);
-  } else if (kind === 'tree') {
-    shallowsBase(g, seed, 1);
-    part(g, tube(0.08, 0.16, 1.1, 6), DEAD_WOOD, 0, 0.5, 0).rotation.z = ((seed % 5) - 2) * 0.04;
-    part(g, box(0.05, 0.4, 0.05), DEAD_WOOD, 0.14, 0.85, 0).rotation.z = -0.7;
-    part(g, box(0.05, 0.32, 0.05), DEAD_WOOD, -0.12, 0.7, 0.05).rotation.z = 0.8;
-    for (let i = 0; i < 3; i++) {
-      const a = seed + i * 2.1;
-      part(g, box(0.06, 0.06, 0.3), DEAD_WOOD, Math.cos(a) * 0.15, -0.01, Math.sin(a) * 0.15).rotation.y = a;
+    part(g, box(1, 0.3, 1), 0x827c68, 0, -0.15, 0).castShadow = false;
+    for (const z of [-0.33, 0, 0.33]) {
+      part(g, box(0.998, 0.026, 0.326), seed % 3 === 0 ? 0xd0c6ab : PAVING, 0, -0.013, z).castShadow = false;
     }
+    if (seed % 5 === 0) wetPlane(g, MOSS, 0.001, 0.07, 0.2, -0.43, 0.16);
+  } else if (kind === 'tree') {
+    shallowsBase(g, seed, false);
+    drownedTree(g, seed);
   } else return null;
   return g;
 }
