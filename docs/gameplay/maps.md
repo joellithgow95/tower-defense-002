@@ -68,6 +68,8 @@ Single letters keep `rows` easy to draw by hand. A per-map `legend` field could 
 
 ### Machinery: the sluice and the calling stone
 
+The sluice is now designed in [the sluice](sluice.md) (Joel approved 2026-11-28); the notes below are the earlier sketch.
+
 A sluice that "changes terrain for everyone when a player interacts with it" means terrain can change during a match. That is a bigger step than static terrain:
 
 - Terrain moves into `State` (it changes), and a new action such as `{ type: 'use', player, x, y }` goes through `step`. This changes the replay format and the core, so it needs Joel's approval first, per [`AGENTS.md`](../../AGENTS.md).

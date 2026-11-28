@@ -7,13 +7,32 @@ updated: 2026-11-28
 ---
 # The sluice
 
-A design for the first map machine: the sluice on [Drowned Woods](../../content/maps/drowned-woods.json). It covers what the sluice does to the board, how spirits crank it, what happens to routes, how it looks, how it paces a match, what the core needs, and the smallest PR (pull request) that builds it. Nothing here is built, and every core change needs Joel's go-ahead first ([`AGENTS.md`](../../AGENTS.md)).
+A design for the first map machine: the sluice on [Drowned Woods](../../content/maps/drowned-woods.json). It covers what the sluice does to the board, how spirits crank it, what happens to routes, how it looks, how it paces a match, what the core needs, and the smallest PR (pull request) that builds it. Joel approved the design on 2026-11-28 (below), and PR 2a builds it.
 
 It builds on [terrain](terrain.md) (static terrain, PR 1, merged in #26), [map machinery and events](map-events.md) and [spirits](spirits.md).
 
 **Where ideas came from:**
 - **Joel (2026-11-28):** deep water blocks troops, shallows slow them and can be built on; matches last 6 to 12 minutes, never more than 15; diegetic UI; machines are a mix of capturable and map-wide; interactions happen in walk mode, within reach; the verbs are hold, carry and tend; two spirits at one machine make a tug-of-war; Mire is naturally better at holding, but affinities come later.
-- **Everything else** is an agent suggestion for Joel to accept or change. The recommendation below **disagrees with the sketch** in the [map events table](map-events.md#events-from-seconds-to-the-whole-match-joel-2026-11-28) and the PR 2 row in [terrain](terrain.md#later-prs-in-joels-order); see "Why not the sketch" below. Those pages are left as they are until Joel decides.
+- **Joel (2026-11-28), approving this note:** build the gate and fords design. The defaults below were chosen for PR 2a from the recommendations in this note.
+- **Everything else** is an agent suggestion. It replaces the drain-and-flood sketch first written in [map events](map-events.md) and [terrain](terrain.md); see "Why not the sketch" below. Those pages now point here.
+
+## Decided (Joel, 2026-11-28)
+
+Joel approved the gate and fords design and asked for it to be built. For the open questions in section 8, PR 2a uses the recommended defaults. They are starting numbers for playtesting and stay changeable; the note stays `exploratory` until they have been played:
+
+| Question | Default in PR 2a |
+|---|---|
+| Fords | Rows 2 and 9, as shallows that can be built on |
+| Timing | A 6-second solo crank, a 12-second slip back, 30 seconds of settling |
+| Ownership | Neutral, with no gold cost. Allies' hands add up, and equal hands stall the wheel |
+| Start | Closed |
+| Routes | Every build is checked against both gate states; "water holds back" is the safety net |
+| Replays | Version 5, in this PR |
+| Controls | Hold F, or hold Y / Triangle on a controller (restart shares Y, but only works while paused or after a match) |
+| Building while holding | Refused: let go of the wheel first |
+| The north-ford tie | Two drowned trees are added at (14,2), (15,2) and (6,9), (7,9), so the two banks of each ford are mirror images (section 1) |
+
+Rising water, habitats, the sluice key and the full art are follow-ups, not part of PR 2a.
 
 ## The recommendation in one paragraph
 
@@ -117,9 +136,9 @@ The ford rows are the tuning knob. Rows 2 and 9 add 8.3 s to a Wisp soldier and 
 
 ### One thing to watch: both armies use the north ford
 
-On an empty board the two fords cost exactly the same for both armies. That happens with any pair of fords placed symmetrically, because the castles sit on rows 5 and 6. `nextStep` breaks the tie by trying up first, so **both** armies take the north ford, through the north-west quadrant (castle 1's side, with the trees at (6,2) and (7,2)) and the north-east (castle 2's side, with none). The first tower on either route breaks the tie, so it may not matter in play, but it is a small asymmetry. If it shows in playtests:
-- break ties differently for each player (player p tries the neighbours starting from a different side), which makes every map's half-turn symmetry exact but changes routes and fingerprints on every map; or
-- move the north-west trees to match.
+On an empty board the two fords cost exactly the same for both armies. That happens with any pair of fords placed symmetrically, because the castles sit on rows 5 and 6. `nextStep` breaks the tie by trying up first, so **both** armies take the north ford, through the north-west quadrant (castle 1's side, with the trees at (6,2) and (7,2)) and the north-east (castle 2's side, with none). The first tower on either route breaks the tie, so it may not matter in play, but it is a small asymmetry. Two fixes:
+- **Break ties differently for each player** (player p tries the neighbours starting from a different side). It makes every map's half-turn symmetry exact, but it changes routes and match results on every existing map.
+- **Mirror the trees (chosen for PR 2a).** Add drowned trees at (14,2) and (15,2), mirroring (6,2) and (7,2), and by the half turn at (6,9) and (7,9). Then the two banks of each ford are mirror images. Whichever ford wins the tie, each player defends the same ground on their own bank. Costs are the same whichever way troops walk, so on a board that a half turn maps onto itself the two fords always tie; mirrored ground makes the tie harmless instead. It touches only Drowned Woods, and no other map's play changes.
 
 ## 2. The hold interaction
 
@@ -341,7 +360,7 @@ Keepers on both seats give tug-of-wars in the sim, and the sim prints how long e
 
 ## 7. The smallest implementation PR, then follow-ups
 
-### PR 2a: the sluice gate
+### PR 2a: the sluice gate (approved 2026-11-28)
 
 One PR, because a core-only half would change the replay format without anything to play. It includes:
 - `content/machines.json`, and the `machines` entry and `opened` layer in `content/maps/drowned-woods.json`. Also update that map's `description`, the tooltip in the #25 map picker: it says one causeway crosses the channel, which stops being true when the gate opens;
@@ -377,6 +396,8 @@ The full model comes from the art brief, in a later PR. If Joel prefers one idea
 7. **Tie-breaks per player,** if playtests show both armies always taking the north ford (section 1).
 
 ## 8. Open questions for Joel
+
+Joel approved the design on 2026-11-28, and PR 2a takes the defaults in "Decided" above. These stay open for playtesting:
 
 1. **A gate that cuts the causeway when open,** with fords, instead of the sketch's draining and flooding? The sketch's version changes no route (measured), and this one is the fix proposed for the lane problem.
 2. **Which ford rows:** 2 and 9 (19.1 s for a soldier, recommended), 1 and 10 (21.5 s), or 3 and 8 (16.8 s)? And should a ford be buildable (a tower can plug one; the both-states rule saves the other), or a new kind that can't be built on?
