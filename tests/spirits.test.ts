@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { createBot } from '../src/core/bot';
-import { defaultConfig as cfg, modes } from '../src/core/config';
+import { configFor, defaultConfig as cfg, mapFor } from '../src/core/maps';
+import type { Mode } from '../src/core/config';
 import { Match, fingerprint, runReplay } from '../src/core/match';
 import { blockedCells } from '../src/core/grid';
 import { CELL, checkBuild, createMatch, step, troopHealth, withSpirits, withinReach } from '../src/core/sim';
 import type { Action } from '../src/core/types';
 import { problems } from '../src/core/validate';
+
+const modeConfig = (mode: Mode) => configFor({ map: mapFor(mode), mode });
 
 // Rocky Pass: player 0 (Wisp by default) has its castle at x 0, y 5; player 1 (Mire) at x 21, y 6.
 const quiet = { ...cfg, map: { ...cfg.map, startingTowers: [] } };
@@ -31,7 +34,7 @@ describe('spirits as content', () => {
     expect(problems(withSpirits(cfg, ['wisp'])).join(' ')).toContain('give each player one');
   });
   it('alternates Wisp and Mire unless the players choose', () => {
-    expect(createMatch(modes.twoVsTwo.config).spirits.map((sp) => sp.id)).toEqual(['wisp', 'mire', 'wisp', 'mire']);
+    expect(createMatch(modeConfig('twoVsTwo')).spirits.map((sp) => sp.id)).toEqual(['wisp', 'mire', 'wisp', 'mire']);
     expect(createMatch(withSpirits(cfg, ['mire', 'mire'])).spirits.map((sp) => sp.id)).toEqual(['mire', 'mire']);
   });
 });
@@ -239,7 +242,7 @@ describe('determinism', () => {
 describe('bots', () => {
   it('build from their spirit\'s kit with either spirit', () => {
     for (const spirits of [['wisp', 'mire'], ['mire', 'wisp']]) {
-      const config = withSpirits(modes.duel.config, spirits);
+      const config = withSpirits(modeConfig('duel'), spirits);
       const match = new Match(config);
       const bots = [createBot(0, 3), createBot(1, 4)];
       while (match.state.tick < 60 * 120 && match.state.winner === null) match.step(bots.flatMap((b) => b(match.state, config)));
