@@ -10,15 +10,24 @@ export function createLocalControllers() {
     devices.clear();
   }
 
-  function poll(now: number, preferencesFor: (seat?: number) => ControllerPreferences) {
+  function resize(count: number) {
+    if (seats.length === count) return;
+    seats = Array.from({ length: count }, (_, index) => seats[index] ?? null);
+    for (const device of devices.values()) {
+      if (device.seat !== undefined && device.seat >= count) delete device.seat;
+    }
+  }
+
+  function poll(now: number, preferencesFor: (seat?: number) => ControllerPreferences, joining = false) {
     let pads: (Gamepad | null)[];
     try { pads = Array.from(navigator.getGamepads?.() ?? []); }
     catch { pads = []; }
 
+    if (joining && seats.includes(-1)) seats = seats.map((seat) => seat === -1 ? null : seat);
     for (const [index, device] of devices) {
       const pad = pads[index];
       if (pad?.connected && pad.id === device.id && pad.mapping === 'standard') continue;
-      if (device.seat !== undefined) seats[device.seat] = -1;
+      if (device.seat !== undefined) seats[device.seat] = joining ? null : -1;
       devices.delete(index);
     }
 
@@ -45,7 +54,7 @@ export function createLocalControllers() {
   }
 
   return {
-    reset, poll, claim,
+    reset, resize, poll, claim,
     seat: (player: number) => seats[player],
     humans: () => seats.filter((index) => index !== null).length,
     disconnected: () => seats.includes(-1),
