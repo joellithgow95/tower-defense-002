@@ -1,0 +1,35 @@
+{
+  "name": "Drowned Woods",
+  "description": "A flooded wood split by a deep channel. One causeway crosses it, and nobody can build on it; mazes are built out over the shallows, where troops wade at half speed.",
+  "modes": [
+    "duel"
+  ],
+  "startingTowers": [
+    {
+      "player": 0,
+      "id": "barracks",
+      "x": 2,
+      "y": 4
+    },
+    {
+      "player": 1,
+      "id": "barracks",
+      "x": 19,
+      "y": 7
+    }
+  ],
+  "rows": [
+    "TT...,,,,~~~~,,,,...TT",
+    "T...,,,,,,~~,,,,,,...T",
+    "..#.,,TT,,~~,,,,,,....",
+    "....,,,,,,~~,,,,,,....",
+    "....,,,,,,~~,,,,,,....",
+    "1..================...",
+    "...================..2",
+    "....,,,,,,~~,,,,,,....",
+    "....,,,,,,~~,,,,,,....",
+    "....,,,,,,~~,,TT,,.#..",
+    "T...,,,,,,~~,,,,,,...T",
+    "TT...,,,,~~~~,,,,...TT"
+  ]
+}

@@ -9,7 +9,14 @@ const { flags, words } = readArgs(process.argv.slice(2));
 const file = words.at(-1);
 if (!file) fail('Say which report to replay: npm run replay -- report.json');
 const report = JSON.parse(readFileSync(file, 'utf8'));
-if (report.version !== 3) fail(`This report is version ${report.version}; this game only replays version 3. Check out an older commit to replay it.`);
+/** The last commit on main that replays each older report version. Add a line here whenever the version goes up. */
+const lastCommitFor: Record<number, string> = { 1: '474ffba', 2: '047fac3', 3: '5e83650' };
+if (report.version !== 4) {
+  const commit = lastCommitFor[report.version];
+  fail(commit
+    ? `This report is version ${report.version}; this game replays version 4. To replay it, check out commit ${commit} (git switch --detach ${commit}), run npm install, then npm run replay again.`
+    : `This report is version ${report.version}; this game replays version 4, and doesn't know that version.`);
+}
 
 // The report carries the whole map it was played on, so it replays the same even if the map file has changed since.
 const map = report.config.map;

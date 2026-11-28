@@ -7,7 +7,7 @@ updated: 2026-11-28
 ---
 # Terrain
 
-A plan for terrain kinds, starting with what the [Drowned Woods](map-events.md#drowned-woods-map-multiplayer-sketch) board needs: shallows, deep water, causeways and drowned trees. It covers how terrain lives in the core, how troops route over cells that cost different amounts, the replay format, where the numbers live, and the order of pull requests (PRs). Nothing here is built, and it is written for Joel to approve or change.
+A plan for terrain kinds, starting with what the [Drowned Woods](map-events.md#drowned-woods-map-multiplayer-sketch) board needs: shallows, deep water, causeways and drowned trees. It covers how terrain lives in the core, how troops route over cells that cost different amounts, the replay format, where the numbers live, and the order of pull requests (PRs). PR 1 (static terrain and the Drowned Woods map, section 6) is built on the `joellithgow95/terrain-design` branch. The rest is a plan for Joel to approve or change.
 
 It builds on [maps](maps.md) (which proposed the first cell letters), [map machinery and events](map-events.md) and [spirits](spirits.md).
 
@@ -115,6 +115,8 @@ What the numbers mean:
 - **Catch-up is.** A tab that was hidden, or a player who reconnects, replays the room's whole log. Today that takes 3.6 s for 10 minutes of 4-player play. With Dijkstra, about 5 s (projected). Matches may run 15 minutes, so that grows.
 - **The fix is to stop re-routing on ticks where nothing changed.** Keep the distances in a cache outside `State`, and recompute them only when the board changes: a tower is built or finishes being sold, or terrain changes. Those happen a few hundred times in a match, not 36,000. The cache isn't saved, so it can't affect fingerprints. Rough numbers (also projected): routing drops to almost nothing on most ticks, so the 10-minute replay drops by about the 39 µs a tick that routing costs today: 3.6 s − 36,000 × 39 µs ≈ 2.2 s. Section 6 puts it first, as its own PR, because it changes no behaviour and can be proved by unchanged fingerprints.
 
+**Measured after PR 1 (same machine, 2026-11-28):** `npm run sim -- 20 --map four-crossroads` took 26.1 s (was 23.2 s), and the same 10-minute, 4-player replay 3.8 s (was 3.6 s). That is less than projected, so PR 0 is left out for now.
+
 ### The proposal: whole-number Dijkstra, half a cell at a time
 
 - **Cost per kind:** `cost = floor(100000 / speedPercent)`. Ground (100%) costs 1000, shallows (50%) 2000, causeway (125%) 800. Blocking kinds have no speed and no cost.
@@ -187,7 +189,7 @@ Every PR below changes `src/core/`, so per [`AGENTS.md`](../../AGENTS.md) each o
 - It makes PR 1's slower route finder nearly free, and every later terrain change just counts as "the board changed".
 
 ### PR 1: static terrain, and Drowned Woods with no machinery
-The smallest slice that lets the board be played.
+The smallest slice that lets the board be played. **Built** on `joellithgow95/terrain-design`; the list below is what it does.
 - `content/terrain.json` with the six kinds above, plus its checks in `validate.ts`.
 - `State.terrain` replaces `State.rock`, filled from the map letters in `createMatch`.
 - `blockedCells` blocks the kinds troops can't walk. `checkBuild` gains a refusal for terrain you can't build on, e.g. `'cant-build-here'`.
@@ -206,7 +208,9 @@ The smallest slice that lets the board be played.
   - the content test catches each new mistake.
 - Check that bot matches on Drowned Woods finish within the sim's 10-minute cap, as a first look at match length.
 
-**Why building on shallows matters here.** Joel decided you can (2026-11-28). Without that, the only cells you could build on would be the ground strips by each castle, 40 per side, and troops would race straight down the causeway: no maze. With it, each side has its 40 ground cells plus 54 shallows cells, and land creeps out over the water from building to building as it does today. The causeway still can't be built on, so a route always stays open. Building in shallows doesn't make a tower weaker or dearer in this version.
+**Why building on shallows matters here.** Joel decided you can (2026-11-28). Without that, the only cells you could build on would be the ground strips by each castle, 40 per side. With it, each side has its 40 ground cells plus 54 shallows cells, and land creeps out over the water from building to building as it does today. Building in shallows doesn't make a tower weaker or dearer in this version.
+
+**But the causeway is still a lane, not a maze.** Seen in play (2026-11-28): troops march straight down the causeway, because it is the quickest route and nobody can build on it. Towers in the shallows shoot at them as they pass, but only the few ground cells between each castle and the causeway's ends can make them detour. That is how the sketch is drawn ("the causeway can't be built on"), so this PR keeps it; see open question 11.
 
 **Needs from the core:** a terrain table in content, `State.terrain`, weighted routing, and a speed per cell. No new actions.
 
@@ -233,3 +237,4 @@ The smallest slice that lets the board be played.
 8. **Towers on flooded ground:** stand on as islands (this plan), or are they destroyed or sold for a refund?
 9. **Replay versions:** a version bump for each machinery PR, or batch them into one release?
 10. **Four players:** the Drowned Woods board is for two. Should PR 1 also draw a four-player wetland, or wait?
+11. **Causeway as a lane:** in PR 1 troops always take the causeway, and only the ground at its two ends can be mazed. Is that the feel Joel wants for Drowned Woods? If not: let towers be built on the causeway except at the sluice (the sluice alone keeps the route open), shorten it, or make it slower so the wade is sometimes quicker.

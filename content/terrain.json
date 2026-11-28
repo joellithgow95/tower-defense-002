@@ -1,0 +1,8 @@
+{
+  "ground": { "label": "Ground", "letter": ".", "troops": true, "speedPercent": 100, "build": true },
+  "rock": { "label": "Rock", "letter": "#", "troops": false, "build": false },
+  "shallows": { "label": "Shallows", "letter": ",", "troops": true, "speedPercent": 50, "build": true },
+  "deep": { "label": "Deep water", "letter": "~", "troops": false, "build": false },
+  "causeway": { "label": "Causeway", "letter": "=", "troops": true, "speedPercent": 125, "build": false },
+  "tree": { "label": "Drowned tree", "letter": "T", "troops": false, "build": false }
+}

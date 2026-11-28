@@ -5,7 +5,7 @@ import type { Config, GameEvent, Player, State } from '../core/types';
 
 /** A player this screen controls, and where its wisp is pointing (null while walking or idle). */
 export type LocalSpirit = { player: Player; wisp: { x: number; y: number } | null };
-import { PLAYER_COLORS, castleModel, rockModel, spiritModel, towerModel, troopModel } from './models';
+import { PLAYER_COLORS, castleModel, rockModel, spiritModel, terrainModel, towerModel, troopModel } from './models';
 
 export function createView(canvas: HTMLCanvasElement) {
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: false });
@@ -75,7 +75,7 @@ export function createView(canvas: HTMLCanvasElement) {
     }
   }
 
-  function reset(state: State) {
+  function reset(state: State, cfg: Config) {
     scene.remove(board);
     board = new THREE.Group();
     scene.add(board);
@@ -97,16 +97,19 @@ export function createView(canvas: HTMLCanvasElement) {
       board.add(mesh);
       return mesh;
     };
-    state.rock.forEach((rock, cell) => {
+    const kinds = Object.keys(cfg.content.terrain);
+    state.terrain.forEach((k, cell) => {
       const x = cell % state.width, y = Math.floor(cell / state.width);
       land.forEach((cells, p) => cells.push(overlay(landTints[p], cell, 0.004 * (p + 1))));
       noBuild.push(overlay(noBuildTint, cell, 0.004 * (land.length + 1)));
+      const model = terrainModel(kinds[k], cell);
+      if (model) { place(model, cell); board.add(model); return; }
       const ground = new THREE.Mesh(tile, greens[(x + y) % 2]);
       place(ground, cell);
       ground.position.y = -0.15;
       ground.receiveShadow = true;
       board.add(ground);
-      if (rock) { const r = rockModel(cell); place(r, cell); board.add(r); }
+      if (kinds[k] === 'rock') { const r = rockModel(cell); place(r, cell); board.add(r); }
     });
     state.bases.forEach((cell, player) => { const c = castleModel(player); place(c, cell); board.add(c); });
     spirits = state.spirits.map((sp, player) => {
@@ -146,8 +149,9 @@ export function createView(canvas: HTMLCanvasElement) {
     const key = me + '|' + state.towers.filter((t) => t.demolish === 0).map((t) => t.uid).join() + '|' + state.baseHealth.map((h) => h > 0).join();
     if (key === landKey) return;
     landKey = key;
-    state.rock.forEach((rock, cell) => {
-      const open = !rock && !state.bases.includes(cell);
+    const kinds = Object.keys(cfg.content.terrain);
+    state.terrain.forEach((k, cell) => {
+      const open = cfg.content.terrain[kinds[k]].build && !state.bases.includes(cell);
       for (const p of players(state)) land[p][cell].visible = open && alive(state, p) && inTerritory(state, cfg.rules, p, cell);
       noBuild[cell].visible = open && me !== null && cfg.rules.castleNoBuildRadius > 0 && nearEnemyCastle(state, cfg.rules, me, cell);
     });

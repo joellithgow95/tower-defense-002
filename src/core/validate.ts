@@ -1,6 +1,7 @@
 /** Plain-English checks for the files in content/, so a typo says what to fix. */
 import { MAP_ID, isMode, modes } from './config';
-import { MAX_PLAYERS, castleCells, spiritIds } from './sim';
+import { blockedCells, cellCosts, distances, nextStep } from './grid';
+import { MAX_PLAYERS, castleCells, createMatch, enemies, spiritIds } from './sim';
 import type { Config, MapDef } from './types';
 
 /** Where a map's mistakes are reported: its file if it has one, otherwise its name. */
@@ -43,6 +44,24 @@ export function problems(config: Config): string[] {
       if (v !== undefined && (!Number.isInteger(v) || v < 50 || v > 200)) out.push(`${where}: "${k}" must be a whole number from 50 to 200 (it is ${JSON.stringify(v)}). Leave it out for 100.`);
     }
   }
+  const letters = new Map<string, string>();
+  for (const [id, t] of Object.entries(content.terrain)) {
+    const where = `content/terrain.json → ${id}`;
+    if (!t.label) out.push(`${where}: give it a "label", the name players see.`);
+    if (typeof t.letter !== 'string' || [...t.letter].length !== 1 || /[0-9]/.test(t.letter)) {
+      out.push(`${where}: "letter" must be one character that isn't a digit (digits are castles), like ",". It is ${JSON.stringify(t.letter)}.`);
+    } else if (letters.has(t.letter)) {
+      out.push(`${where}: its letter "${t.letter}" is already used by ${letters.get(t.letter)}. Give each kind its own letter.`);
+    } else letters.set(t.letter, id);
+    if (typeof t.troops !== 'boolean') out.push(`${where}: "troops" must be true (troops can cross it) or false (it blocks them).`);
+    if (typeof t.build !== 'boolean') out.push(`${where}: "build" must be true (towers may be built on it) or false.`);
+    if (t.troops === true && (!Number.isInteger(t.speedPercent) || (t.speedPercent as number) < 25 || (t.speedPercent as number) > 200)) {
+      out.push(`${where}: "speedPercent" must be a whole number from 25 to 200 (it is ${JSON.stringify(t.speedPercent)}). Use 100 for normal speed.`);
+    }
+    if (t.troops === false && t.speedPercent !== undefined) out.push(`${where}: troops can't cross it, so remove "speedPercent".`);
+  }
+  if (!content.terrain.ground) out.push('content/terrain.json: there must be a "ground" kind: castles stand on it.');
+
   whole('content/rules.json', rules, ['startingGold', 'goldPerIncome', 'incomeTicks', 'baseHealth', 'refundPercent', 'demolishTicks', 'buildRadius', 'launchGapTicks']);
   if (!Number.isInteger(rules.castleNoBuildRadius) || rules.castleNoBuildRadius < 0) {
     out.push(`content/rules.json: "castleNoBuildRadius" must be a whole number, 0 or more (it is ${JSON.stringify(rules.castleNoBuildRadius)}). Use 0 to turn it off.`);
@@ -52,7 +71,11 @@ export function problems(config: Config): string[] {
   const width = map.rows[0]?.length ?? 0;
   if (!width || map.rows.some((r) => r.length !== width)) out.push(`${where}: every row must be the same length.`);
   const flat = map.rows.join('');
-  if (/[^.#1-9]/.test(flat)) out.push(`${where}: use only . (grass), # (rock) and 1, 2, 3... (each player's castle).`);
+  const unknown = [...new Set([...flat].filter((ch) => !letters.has(ch) && !/[1-9]/.test(ch)))];
+  if (unknown.length) {
+    const legend = [...letters].map(([ch, id]) => `${ch} (${content.terrain[id].label})`).join(', ');
+    out.push(`${where}: ${unknown.map((ch) => JSON.stringify(ch)).join(', ')} ${unknown.length > 1 ? "aren't terrain letters" : "isn't a terrain letter"}. The letters are ${legend}, and 1, 2, 3... for each player's castle.`);
+  }
   const castles = castleCells(map.rows).length;
   if (castles < 2) out.push(`${where}: put at least two castles on it, "1" and "2".`);
   if (castles > MAX_PLAYERS) out.push(`${where}: has ${castles} castles; the most a map may have is ${MAX_PLAYERS}.`);
@@ -69,7 +92,28 @@ export function problems(config: Config): string[] {
   for (const t of map.startingTowers) {
     if (!(t.player >= 0 && t.player < castles)) out.push(`${where}: a starting ${t.id} belongs to player ${t.player}, who has no castle.`);
     if (!content.towers[t.id]) out.push(`${where}: there is no tower called "${t.id}".`);
-    if (map.rows[t.y]?.[t.x] !== '.') out.push(`${where}: the starting ${t.id} at x ${t.x}, y ${t.y} must be on grass.`);
+    const ch = map.rows[t.y]?.[t.x];
+    const kind = letters.get(ch ?? '');
+    if (ch === undefined) out.push(`${where}: the starting ${t.id} at x ${t.x}, y ${t.y} is off the board.`);
+    else if (!kind || !content.terrain[kind].build) {
+      const on = kind ? content.terrain[kind].label : /[1-9]/.test(ch) ? 'a castle' : JSON.stringify(ch);
+      out.push(`${where}: the starting ${t.id} at x ${t.x}, y ${t.y} is on ${on}, which can't be built on.`);
+    }
+  }
+
+  // Every castle needs a route to every enemy castle over the map's own terrain and starting buildings.
+  // Only checked once the rest is right, because it builds the match.
+  if (!out.length) {
+    const s = createMatch(config);
+    const blocked = blockedCells(s, config), cost = cellCosts(s, config);
+    for (let q = 0; q < castles; q++) {
+      const d = distances(s, s.bases[q], blocked, cost);
+      for (let p = 0; p < q; p++) {
+        if (enemies(s, p, q) && nextStep(s, s.bases[p], s.bases[q], d, cost) === null) {
+          out.push(`${where}: castle ${p + 1} has no route to castle ${q + 1}. Leave a path of terrain troops can cross (like ground, shallows or causeway) between them.`);
+        }
+      }
+    }
   }
   return out;
 }
@@ -79,7 +123,7 @@ export function mapProblems(map: MapDef): string[] {
   const out: string[] = [];
   const where = mapWhere(map);
   if (!MAP_ID.test(map.id ?? '')) {
-    out.push(`${where}: name the file with lowercase letters, numbers and dashes only, like "drowned-woods.json".`);
+    out.push(`${where}: name the file with lowercase letters, numbers and dashes only, like "misty-ford.json".`);
   }
   if (typeof map.name !== 'string' || !map.name.trim()) out.push(`${where}: give it a "name", the name players see.`);
   if (typeof map.description !== 'string' || !map.description.trim()) {

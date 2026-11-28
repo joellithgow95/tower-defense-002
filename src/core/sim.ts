@@ -3,7 +3,7 @@
  * Same config + same actions on the same ticks = the same match, on any machine.
  * Keep it that way: whole numbers only, and no Math.random, Date, sin, cos or sqrt.
  */
-import { blockedCells, distances, neighbours, nextStep } from './grid';
+import { blockedCells, cellCosts, distances, neighbours, nextStep, terrainAt, terrainFromRows, terrainIds } from './grid';
 import type { Action, Config, GameEvent, Player, Refusal, Spirit, SpiritDef, State, Tower, Troop } from './types';
 
 export const TICKS_PER_SECOND = 60;
@@ -34,7 +34,8 @@ export const withSpirits = (config: Config, spirits: string[]): Config => ({ ...
 export const spiritIds = (cfg: Config): string[] => cfg.spirits ?? defaultSpirits(cfg.teams.length);
 export const spiritDef = (s: State, cfg: Config, p: Player): SpiritDef => cfg.content.spirits[s.spirits[p].id];
 
-export function createMatch({ map, rules, content, teams, spirits }: Config): State {
+export function createMatch(cfg: Config): State {
+  const { map, rules, content, teams, spirits } = cfg;
   const height = map.rows.length, width = map.rows[0].length;
   const bases = castleCells(map.rows);
   const each = <T>(make: () => T) => bases.map(make);
@@ -44,7 +45,7 @@ export function createMatch({ map, rules, content, teams, spirits }: Config): St
     gold: each(() => rules.startingGold),
     baseHealth: each(() => rules.baseHealth),
     bases,
-    rock: [...map.rows.join('')].map((ch) => ch === '#'),
+    terrain: terrainFromRows(cfg, map.rows),
     towers: [], troops: [],
     garrison: each(() => emptyGarrison(content)),
     departures: each(() => []),
@@ -91,24 +92,24 @@ export function inTerritory(s: State, rules: Config['rules'], player: Player, ce
 export const nearEnemyCastle = (s: State, rules: Config['rules'], player: Player, cell: number) =>
   players(s).some((q) => alive(s, q) && enemies(s, player, q) && cellsApart(s, s.bases[q], cell) <= rules.castleNoBuildRadius);
 
-/** Steps along the shortest route from `from` to player `q`'s castle, or -1 if there is none. `from` may be a castle. */
-function stepsTo(s: State, from: number, q: Player, toCastle: number[]): number {
+/** The cost of the cheapest route from `from` to player `q`'s castle, or -1 if there is none. `from` may be a castle. */
+function costTo(s: State, from: number, q: Player, toCastle: number[], cost: number[]): number {
   if (from === s.bases[q]) return 0;
   if (toCastle[from] >= 0) return toCastle[from];
   let best = -1;
   for (const n of neighbours(s, from)) {
-    const d = n === s.bases[q] ? 1 : toCastle[n] >= 0 ? toCastle[n] + 1 : -1;
+    const d = n === s.bases[q] ? cost[from] + cost[n] : toCastle[n] >= 0 ? toCastle[n] + cost[from] + cost[n] : -1;
     if (d >= 0 && (best < 0 || d < best)) best = d;
   }
   return best;
 }
 
-/** The standing enemy of `player` with the shortest route from `from`; ties go to the lower player number. -1 if none. */
-function nearestEnemy(s: State, player: Player, from: number, toCastles: number[][]): Player {
+/** The standing enemy of `player` with the quickest route from `from`; ties go to the lower player number. -1 if none. */
+function nearestEnemy(s: State, player: Player, from: number, toCastles: number[][], cost: number[]): Player {
   let best = -1, bestSteps = -1;
   for (const q of players(s)) {
     if (!alive(s, q) || !enemies(s, player, q)) continue;
-    const steps = stepsTo(s, from, q, toCastles[q]);
+    const steps = costTo(s, from, q, toCastles[q], cost);
     if (steps >= 0 && (bestSteps < 0 || steps < bestSteps)) { best = q; bestSteps = steps; }
   }
   return best;
@@ -141,8 +142,8 @@ export function withinReach(s: State, cfg: Config, player: Player): Reachable[] 
   return found.map(({ kind, cell }) => ({ kind, cell }));
 }
 
-/** Distances to every castle, for one board layout. */
-const castleDistances = (s: State, blocked: boolean[]) => s.bases.map((base) => distances(s, base, blocked));
+/** Route costs to every castle, for one board layout. */
+const castleDistances = (s: State, blocked: boolean[], cost: number[]) => s.bases.map((base) => distances(s, base, blocked, cost));
 
 /** Why a build would be refused, or null if it is allowed. Changes nothing. */
 export function checkBuild(s: State, cfg: Config, player: Player, id: string, x: number, y: number): Refusal | null {
@@ -155,7 +156,8 @@ export function checkBuild(s: State, cfg: Config, player: Player, id: string, x:
   const cell = y * s.width + x;
   if (!inTerritory(s, cfg.rules, player, cell)) return 'not-your-land';
   if (nearEnemyCastle(s, cfg.rules, player, cell)) return 'near-enemy-castle';
-  const blocked = blockedCells(s);
+  const blocked = blockedCells(s, cfg);
+  if (!terrainAt(s, cfg, cell).build) return 'cant-build-here';
   if (blocked[cell]) return 'occupied';
   // Troops in the way back off (see moveTroops), unless one has just stepped out of its castle and has nowhere to go.
   if (s.troops.some((t) => t.to === cell && blocked[t.from])) return 'occupied';
@@ -164,8 +166,9 @@ export function checkBuild(s: State, cfg: Config, player: Player, id: string, x:
   // Nobody may be walled in: every standing castle needs a route to every standing enemy castle,
   // and every troop needs one to its target.
   blocked[cell] = true;
-  const toCastles = castleDistances(s, blocked);
-  const reaches = (from: number, q: Player) => nextStep(s, from, s.bases[q], toCastles[q]) !== null;
+  const cost = cellCosts(s, cfg);
+  const toCastles = castleDistances(s, blocked, cost);
+  const reaches = (from: number, q: Player) => nextStep(s, from, s.bases[q], toCastles[q], cost) !== null;
   for (const p of players(s)) {
     for (const q of players(s)) {
       if (p < q && alive(s, p) && alive(s, q) && enemies(s, p, q) && !reaches(s.bases[p], q)) return 'blocks-route';
@@ -238,15 +241,15 @@ const troopSpeed = (s: State, cfg: Config, p: Player, id: string) =>
   Math.floor((cfg.content.troops[id].speed * (spiritDef(s, cfg, p).troopSpeedPercent ?? 100)) / 100);
 
 /** Launched troops leave the castle in single file, one every `launchGapTicks`. */
-function marchOut(s: State, cfg: Config, toCastles: number[][]) {
+function marchOut(s: State, cfg: Config, toCastles: number[][], cost: number[]) {
   for (const p of players(s)) {
     const queue = s.departures[p];
     if (!queue.length || --s.departTimer[p] > 0) continue;
     const home = s.bases[p];
     // If their target fell while they waited, they go for the nearest enemy instead.
-    if (!alive(s, queue[0].target)) queue[0].target = nearestEnemy(s, p, home, toCastles);
+    if (!alive(s, queue[0].target)) queue[0].target = nearestEnemy(s, p, home, toCastles, cost);
     const { id, target } = queue[0];
-    const next = target < 0 ? null : nextStep(s, home, s.bases[target], toCastles[target]);
+    const next = target < 0 ? null : nextStep(s, home, s.bases[target], toCastles[target], cost);
     // Building never seals a castle in, so there is always a way out; wait a tick just in case.
     if (next === null) { s.departTimer[p] = 1; continue; }
     queue.shift();
@@ -264,12 +267,14 @@ export function troopPosition(s: State, t: Troop): { x: number; y: number } {
   };
 }
 
-function moveTroops(s: State, cfg: Config, blocked: boolean[], toCastles: number[][], events: GameEvent[]) {
+function moveTroops(s: State, cfg: Config, blocked: boolean[], toCastles: number[][], cost: number[], events: GameEvent[]) {
   const arrived = new Set<number>();
+  const kinds = terrainIds(cfg).map((id) => cfg.content.terrain[id].speedPercent ?? 100);
+  const percent = (cell: number) => kinds[s.terrain[cell]];
   for (const t of s.troops) {
     // Their target fell: march on the nearest enemy still standing.
     if (!alive(s, t.target)) {
-      const target = nearestEnemy(s, t.player, t.to, toCastles);
+      const target = nearestEnemy(s, t.player, t.to, toCastles, cost);
       if (target < 0) continue;
       t.target = target;
     }
@@ -279,7 +284,8 @@ function moveTroops(s: State, cfg: Config, blocked: boolean[], toCastles: number
       [t.from, t.to] = [t.to, t.from];
       t.progress = CELL - t.progress;
     }
-    t.progress += troopSpeed(s, cfg, t.player, t.id);
+    // The first half of a step is in the cell it left, the second half in the cell ahead: each half at its terrain's speed.
+    t.progress += Math.floor((troopSpeed(s, cfg, t.player, t.id) * percent(t.progress < CELL / 2 ? t.from : t.to)) / 100);
     while (t.progress >= CELL) {
       if (t.to === goal) {
         s.baseHealth[t.target] = Math.max(0, s.baseHealth[t.target] - cfg.content.troops[t.id].damage);
@@ -287,7 +293,7 @@ function moveTroops(s: State, cfg: Config, blocked: boolean[], toCastles: number
         arrived.add(t.uid);
         break;
       }
-      const next = nextStep(s, t.to, goal, toCastles[t.target]);
+      const next = nextStep(s, t.to, goal, toCastles[t.target], cost);
       if (next === null) { t.progress = CELL; break; }
       t.from = t.to;
       t.to = next;
@@ -333,12 +339,12 @@ function runTower(s: State, cfg: Config, tower: Tower, events: GameEvent[]) {
 const cellOf = (s: State, x: number, y: number) => Math.floor((y + CELL / 2) / CELL) * s.width + Math.floor((x + CELL / 2) / CELL);
 
 /**
- * Can `player`'s walking body step into `cell`? Rock and enemy buildings (castles and ruins included) stop it;
- * its own and its allies' buildings don't. Troops never stop it, and it never stops troops: this is not routing.
- * Later terrain (deep water blocks, shallows slow) joins this rule.
+ * Can `player`'s walking body step into `cell`? Terrain troops can't cross (rock, deep water, trees) and enemy buildings
+ * (castles and ruins included) stop it; its own and its allies' buildings don't. Troops never stop it, and it never
+ * stops troops: this is not routing. Slow terrain slows it (see moveSpirits).
  */
-export function walkable(s: State, player: Player, cell: number): boolean {
-  if (s.rock[cell]) return false;
+export function walkable(s: State, cfg: Config, player: Player, cell: number): boolean {
+  if (!terrainAt(s, cfg, cell).troops) return false;
   const owner = s.bases.indexOf(cell);
   if (owner >= 0) return !enemies(s, player, owner);
   const tower = s.towers.find((t) => t.cell === cell);
@@ -351,17 +357,18 @@ function moveSpirits(s: State, cfg: Config) {
   for (const p of players(s)) {
     const sp = s.spirits[p];
     if (sp.mode !== 'walk' || (!sp.dx && !sp.dy)) continue;
-    let speed = spiritDef(s, cfg, p).walkSpeed;
-    // No square roots in the core: 707/1000 is close enough to one over root two for a diagonal.
-    if (sp.dx && sp.dy) speed = Math.floor((speed * 707) / 1000);
     // A body caught inside something (an enemy built on it) may always walk out.
     const here = cellOf(s, sp.x, sp.y);
+    // It walks at the speed of the terrain it stands in.
+    let speed = Math.floor((spiritDef(s, cfg, p).walkSpeed * (terrainAt(s, cfg, here).speedPercent ?? 100)) / 100);
+    // No square roots in the core: 707/1000 is close enough to one over root two for a diagonal.
+    if (sp.dx && sp.dy) speed = Math.floor((speed * 707) / 1000);
     const x = Math.min(maxX, Math.max(0, sp.x + sp.dx * speed));
     const toX = cellOf(s, x, sp.y);
-    if (toX === here || walkable(s, p, toX)) sp.x = x;
+    if (toX === here || walkable(s, cfg, p, toX)) sp.x = x;
     const y = Math.min(maxY, Math.max(0, sp.y + sp.dy * speed));
     const from = cellOf(s, sp.x, sp.y), toY = cellOf(s, sp.x, y);
-    if (toY === from || walkable(s, p, toY)) sp.y = y;
+    if (toY === from || walkable(s, cfg, p, toY)) sp.y = y;
   }
 }
 
@@ -401,10 +408,12 @@ export function step(s: State, cfg: Config, actions: Action[] = []): GameEvent[]
   s.towers = s.towers.filter((t) => !sold.has(t.uid));
 
   moveSpirits(s, cfg);
-  const blocked = blockedCells(s);
-  const toCastles = castleDistances(s, blocked);
-  marchOut(s, cfg, toCastles);
-  moveTroops(s, cfg, blocked, toCastles, events);
+  // Routes are found afresh every tick, so a new building (or, later, changed terrain) re-routes every troop at once.
+  const blocked = blockedCells(s, cfg);
+  const cost = cellCosts(s, cfg);
+  const toCastles = castleDistances(s, blocked, cost);
+  marchOut(s, cfg, toCastles, cost);
+  moveTroops(s, cfg, blocked, toCastles, cost, events);
 
   for (const p of standing) if (!alive(s, p)) knockOut(s, p, events);
   const teamsLeft = new Set(players(s).filter((p) => alive(s, p)).map((p) => s.teams[p]));

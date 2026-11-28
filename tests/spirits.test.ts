@@ -69,9 +69,9 @@ describe('walking', () => {
   });
   it('floats over buildings and never blocks a route or a build', () => {
     const s = createMatch(rich);
-    const before = blockedCells(s);
+    const before = blockedCells(s, cfg);
     s.spirits[0].x = 2 * CELL;
-    expect(blockedCells(s)).toEqual(before);
+    expect(blockedCells(s, cfg)).toEqual(before);
     expect(checkBuild(s, rich, 0, 'archer', 2, 5)).toBeNull();
   });
   it('rests in cursor mode, and refuses a walk while flying', () => {
@@ -228,7 +228,7 @@ describe('determinism', () => {
     expect([match.state.spirits[1].x, match.state.spirits[1].y]).not.toEqual([21 * CELL, 6 * CELL]);
     expect(match.state.towers.length).toBeGreaterThan(2);
     const replay = JSON.parse(JSON.stringify(match.replay()));
-    expect(replay.version).toBe(3);
+    expect(replay.version).toBe(4);
     expect(fingerprint(runReplay(replay))).toBe(fingerprint(match.state));
   });
   it('keeps every spirit position a whole number', () => {

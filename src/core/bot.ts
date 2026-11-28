@@ -2,7 +2,7 @@
  * A very simple opponent: now and then it builds near an enemy's route, and it attacks the weakest enemy once its garrison is big enough.
  * Its spirit never walks: it stays on its castle and flies as the wisp to build anywhere on its land.
  */
-import { blockedCells, distances, nextStep } from './grid';
+import { blockedCells, cellCosts, distances, nextStep } from './grid';
 import { alive, checkBuild, enemies, players, spiritDef } from './sim';
 import type { Action, Config, Player, SpiritMode, State } from './types';
 
@@ -45,10 +45,10 @@ export function createBot(player: Player, seed: number) {
     }
     if (s.gold[player] < cfg.content.towers[want].cost) return [];
     // Cells on or beside the routes enemies take to our castle.
-    const goal = s.bases[player], d = distances(s, goal, blockedCells(s));
+    const goal = s.bases[player], cost = cellCosts(s, cfg), d = distances(s, goal, blockedCells(s, cfg), cost);
     const path: number[] = [];
     for (const q of foes) {
-      for (let c = nextStep(s, s.bases[q], goal, d); c !== null && c !== goal; c = nextStep(s, c, goal, d)) path.push(c);
+      for (let c = nextStep(s, s.bases[q], goal, d, cost); c !== null && c !== goal; c = nextStep(s, c, goal, d, cost)) path.push(c);
     }
     const options: Action[] = [];
     for (let y = 0; y < s.height; y++) {

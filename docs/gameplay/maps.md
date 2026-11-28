@@ -21,7 +21,7 @@ How maps work today, how to add one, and what the next map, Drowned Woods, would
   | `description` | A sentence or two, shown as a tooltip when choosing a map |
   | `modes` | The game modes it can be played as, e.g. `["ffa", "twoVsOne"]`. The modes and their teams are in `src/core/config.ts` |
   | `startingTowers` | Buildings each player starts with: `player`, tower `id`, `x`, `y` |
-  | `rows` | The board, one string per row: `.` grass, `#` rock, `1`–`4` each player's castle |
+  | `rows` | The board, one string per row: one letter per cell from [`content/terrain.json`](../../content/terrain.json) (`.` ground, `#` rock, `,` shallows, `~` deep water, `=` causeway, `T` drowned tree) and `1`–`4` for each player's castle. See [terrain](terrain.md) |
 
 - The number of players is the number of castles, so a mode fits a map only if it has one player per castle. `2 v 2` needs four castles.
 - **Choosing a map.** The same menu, "Map · mode" (e.g. "Three Crowns · 2 v 1"), is used for solo play against bots, shared-screen play and the online lobby. It lists every map with each mode it supports. Solo play remembers your last choice.
@@ -41,7 +41,7 @@ A new **mode** (say, a 2 v 1 v 1) is a code change: add it to `modes` in `src/co
 
 ## Terrain for Drowned Woods
 
-Drowned Woods is planned as a wetland map with water, shallows, causeways and a sluice. Its board and events are sketched in [map events](map-events.md), and its place in the world in [Drowned Woods](../worldbuilding/locations/drowned-woods.md). Today the core knows only grass, rock and castles: `rock` is one `boolean[]` in `State`, and troops find their way by counting steps (`src/core/grid.ts`), so every open cell costs the same. Everything below is a proposal.
+Drowned Woods is planned as a wetland map with water, shallows, causeways and a sluice. Its board and events are sketched in [map events](map-events.md), and its place in the world in [Drowned Woods](../worldbuilding/locations/drowned-woods.md). The first terrain kinds (ground, rock, shallows, deep water, causeway and drowned trees) are built on the `joellithgow95/terrain-design` branch, with `content/maps/drowned-woods.json` as a duel map with no machinery yet. Everything below about machinery is a proposal.
 
 The worked-out plan is in [terrain](terrain.md): the kinds, the core changes and the order of PRs. The letters below follow it.
 
