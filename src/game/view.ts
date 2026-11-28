@@ -5,7 +5,7 @@ import type { Config, GameEvent, Player, State } from '../core/types';
 
 /** A player this screen controls, and where its wisp is pointing (null while walking or idle). */
 export type LocalSpirit = { player: Player; wisp: { x: number; y: number } | null };
-import { PLAYER_COLORS, castleModel, rockModel, spiritModel, terrainModel, towerModel, troopModel } from './models';
+import { PLAYER_COLORS, castleModel, rockModel, shallowFoundationModel, spiritModel, terrainModel, towerModel, troopModel } from './models';
 
 export function createView(canvas: HTMLCanvasElement) {
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: false });
@@ -98,11 +98,17 @@ export function createView(canvas: HTMLCanvasElement) {
       return mesh;
     };
     const kinds = Object.keys(cfg.content.terrain);
+    const wetland = state.terrain.some((k) => kinds[k] === 'shallows' || kinds[k] === 'deep');
     state.terrain.forEach((k, cell) => {
       const x = cell % state.width, y = Math.floor(cell / state.width);
+      const kind = kinds[k];
+      const neighbours = [[x - 1, y], [x + 1, y], [x, y - 1], [x, y + 1]];
+      const edge = neighbours.some(([nx, ny]) =>
+        nx < 0 || ny < 0 || nx >= state.width || ny >= state.height ||
+        kinds[state.terrain[ny * state.width + nx]] !== kind);
       land.forEach((cells, p) => cells.push(overlay(landTints[p], cell, 0.004 * (p + 1))));
       noBuild.push(overlay(noBuildTint, cell, 0.004 * (land.length + 1)));
-      const model = terrainModel(kinds[k], cell);
+      const model = terrainModel(kind, cell, wetland, edge);
       if (model) { place(model, cell); board.add(model); return; }
       const ground = new THREE.Mesh(tile, greens[(x + y) % 2]);
       place(ground, cell);
@@ -185,11 +191,21 @@ export function createView(canvas: HTMLCanvasElement) {
     drawSpirits(state, cfg, locals);
     const liveTowers = new Set(state.towers.map((t) => t.uid));
     for (const [uid, v] of towers) if (!liveTowers.has(uid)) { board.remove(v.model); towers.delete(uid); }
+    const terrainKinds = Object.keys(cfg.content.terrain);
     for (const t of state.towers) {
       let v = towers.get(t.uid);
       const ruined = !alive(state, t.player);
       if (v && v.ruined !== ruined) { board.remove(v.model); v = undefined; }
-      if (!v) { towers.set(t.uid, (v = { model: towerModel(t.id, t.player, ruined), ruined })); place(v.model, t.cell); board.add(v.model); }
+      if (!v) {
+        const model = towerModel(t.id, t.player, ruined);
+        if (terrainKinds[state.terrain[t.cell]] === 'shallows') {
+          // Keep the footing attached to the model through sale and ruin.
+          model.add(shallowFoundationModel());
+        }
+        towers.set(t.uid, (v = { model, ruined }));
+        place(v.model, t.cell);
+        board.add(v.model);
+      }
       // A tower being sold sinks into the ground.
       if (!ruined) v.model.scale.y = t.demolish ? 0.25 + (0.75 * t.demolish) / cfg.rules.demolishTicks : 1;
     }
