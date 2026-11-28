@@ -5,7 +5,7 @@ import type { Config, GameEvent, Player, State } from '../core/types';
 
 /** A player this screen controls, and where its wisp is pointing (null while walking or idle). */
 export type LocalSpirit = { player: Player; wisp: { x: number; y: number } | null };
-import { PLAYER_COLORS, castleModel, rockModel, sluiceLeaf, sluiceWheel, spiritModel, terrainModel, towerModel, troopModel } from './models';
+import { PLAYER_COLORS, castleModel, rockModel, shallowFoundationModel, sluiceLeaf, sluiceWheel, spiritModel, terrainModel, towerModel, troopModel } from './models';
 
 export function createView(canvas: HTMLCanvasElement) {
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: false });
@@ -54,7 +54,7 @@ export function createView(canvas: HTMLCanvasElement) {
   let land: THREE.Mesh[][] = [], noBuild: THREE.Mesh[] = [], landKey = '';
   // What each cell's terrain was drawn as, and its objects, so a cell that changes (the sluice) can be redrawn.
   let drawnTerrain: number[] = [], cellObjects: THREE.Object3D[][] = [], terrainVersion = 0;
-  let drawCell: (cell: number, kind: number) => void = () => {};
+  let drawCell: (cell: number, terrain: number[]) => void = () => {};
   type SluiceView = { leaf: THREE.Group; leafX: number; wheels: ReturnType<typeof sluiceWheel>[]; wheelCells: { x: number; y: number }[] };
   let sluices: SluiceView[] = [];
 
@@ -105,26 +105,33 @@ export function createView(canvas: HTMLCanvasElement) {
     const kinds = Object.keys(cfg.content.terrain);
     drawnTerrain = [];
     cellObjects = [];
-    drawCell = (cell, k) => {
+    // Water art (banks, reeds) shows only on wetland maps; a map with any water counts, including water a sluice opens later.
+    const wetland = state.terrain.some((k) => kinds[k] === 'shallows' || kinds[k] === 'deep') || (cfg.map.machines ?? []).length > 0;
+    drawCell = (cell, terrain) => {
       for (const o of cellObjects[cell] ?? []) board.remove(o);
       const x = cell % state.width, y = Math.floor(cell / state.width), objects: THREE.Object3D[] = [];
-      const model = terrainModel(kinds[k], cell);
+      const kind = kinds[terrain[cell]];
+      const neighbours = [[x - 1, y], [x + 1, y], [x, y - 1], [x, y + 1]];
+      const edge = neighbours.some(([nx, ny]) =>
+        nx < 0 || ny < 0 || nx >= state.width || ny >= state.height ||
+        kinds[terrain[ny * state.width + nx]] !== kind);
+      const model = terrainModel(kind, cell, wetland, edge);
       if (model) objects.push(model);
       else {
         const ground = new THREE.Mesh(tile, greens[(x + y) % 2]);
         ground.position.y = -0.15;
         ground.receiveShadow = true;
         objects.push(ground);
-        if (kinds[k] === 'rock') objects.push(rockModel(cell));
+        if (kind === 'rock') objects.push(rockModel(cell));
       }
       for (const o of objects) { const y0 = o.position.y; place(o, cell); o.position.y = y0; board.add(o); }
       cellObjects[cell] = objects;
-      drawnTerrain[cell] = k;
+      drawnTerrain[cell] = terrain[cell];
     };
-    state.terrain.forEach((k, cell) => {
+    state.terrain.forEach((_, cell) => {
       land.forEach((cells, p) => cells.push(overlay(landTints[p], cell, 0.004 * (p + 1))));
       noBuild.push(overlay(noBuildTint, cell, 0.004 * (land.length + 1)));
-      drawCell(cell, k);
+      drawCell(cell, state.terrain);
     });
     // Each sluice: a gate leaf across its cells, and a wheel at two opposite corners, one facing each side.
     sluices = (cfg.map.machines ?? []).map((m) => {
@@ -209,9 +216,19 @@ export function createView(canvas: HTMLCanvasElement) {
 
   /** Redraw any cell whose terrain has changed. Compared with the state, not the events, so a catch-up can't miss one. */
   function drawTerrain(state: State) {
-    let changed = false;
-    state.terrain.forEach((k, cell) => { if (drawnTerrain[cell] !== k) { drawCell(cell, k); changed = true; } });
-    if (changed) terrainVersion++;
+    // A changed cell also redraws its neighbours, whose banks depend on what lies next to them.
+    const redraw = new Set<number>();
+    state.terrain.forEach((k, cell) => {
+      if (drawnTerrain[cell] === k) return;
+      const x = cell % state.width;
+      redraw.add(cell);
+      if (x > 0) redraw.add(cell - 1);
+      if (x < state.width - 1) redraw.add(cell + 1);
+      if (cell >= state.width) redraw.add(cell - state.width);
+      if (cell + state.width < state.terrain.length) redraw.add(cell + state.width);
+    });
+    for (const cell of redraw) drawCell(cell, state.terrain);
+    if (redraw.size) terrainVersion++;
   }
 
   /** The sluice shows its state in the world: the leaf's height is how far the wheel has turned. */
@@ -244,11 +261,21 @@ export function createView(canvas: HTMLCanvasElement) {
     drawSpirits(state, cfg, locals);
     const liveTowers = new Set(state.towers.map((t) => t.uid));
     for (const [uid, v] of towers) if (!liveTowers.has(uid)) { board.remove(v.model); towers.delete(uid); }
+    const terrainKinds = Object.keys(cfg.content.terrain);
     for (const t of state.towers) {
       let v = towers.get(t.uid);
       const ruined = !alive(state, t.player);
       if (v && v.ruined !== ruined) { board.remove(v.model); v = undefined; }
-      if (!v) { towers.set(t.uid, (v = { model: towerModel(t.id, t.player, ruined), ruined })); place(v.model, t.cell); board.add(v.model); }
+      if (!v) {
+        const model = towerModel(t.id, t.player, ruined);
+        if (terrainKinds[state.terrain[t.cell]] === 'shallows') {
+          // Keep the footing attached to the model through sale and ruin.
+          model.add(shallowFoundationModel());
+        }
+        towers.set(t.uid, (v = { model, ruined }));
+        place(v.model, t.cell);
+        board.add(v.model);
+      }
       // A tower being sold sinks into the ground.
       if (!ruined) v.model.scale.y = t.demolish ? 0.25 + (0.75 * t.demolish) / cfg.rules.demolishTicks : 1;
     }
