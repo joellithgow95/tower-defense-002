@@ -89,15 +89,16 @@ export function closestApproach(from: Vec, dir: Vec, target: Vec) {
   return { distance: Math.hypot(px, py, pz), along };
 }
 
-/** The game's story flags: what the player has done in the sandbox so far. */
+/** The story flags: what the player has done in the sandbox so far. */
 export type Flags = {
-  heardHint: boolean;
-  hasReed: boolean;
-  stones: [boolean, boolean, boolean];
-  causewayRisen: boolean;
-  readCarving: boolean;
+  /** Has set foot in the ruins of Lythgoe. */
+  sawLythgoe: boolean;
+  /** Has talked to the net-mender, who lives in the ruins. */
+  metMender: boolean;
+  /** Has stood near the old mechanism while it hummed. */
+  heardMechanism: boolean;
+  /** Has called the osprey from the top of the tower. */
+  calledOsprey: boolean;
 };
 
-export const newFlags = (): Flags => ({ heardHint: false, hasReed: false, stones: [false, false, false], causewayRisen: false, readCarving: false });
-
-export const stonesRung = (f: Flags) => f.stones.filter(Boolean).length;
+export const newFlags = (): Flags => ({ sawLythgoe: false, metMender: false, heardMechanism: false, calledOsprey: false });

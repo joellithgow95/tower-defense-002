@@ -2,13 +2,13 @@
  * Keyboard, mouse, touch and gamepad, merged into one set of controls.
  *
  * Keyboard: WASD / arrows walk, mouse drag turns the camera, Space jumps, E talks,
- * R plays the whistle reed, click or F launches the osprey, Esc cancels.
+ * click or F launches the osprey, Esc cancels.
  * In the song: ← low, ↑ mid, → high (or 1 2 3).
- * Gamepad: left stick walks, right stick looks, A jumps, X talks, Y reed, RT launches, B cancels.
+ * Gamepad: left stick walks, right stick looks, A jumps, X talks, RT launches, B cancels.
  */
 import type { Note } from './rules';
 
-export type Action = 'jump' | 'act' | 'reed' | 'launch' | 'cancel' | Note;
+export type Action = 'jump' | 'act' | 'launch' | 'cancel' | Note;
 
 export type Input = {
   /** Walking direction, each axis -1..1. y is forward. */
@@ -40,7 +40,7 @@ export function createInput(canvas: HTMLCanvasElement, onTouch: () => void): Inp
   };
 
   const keyAction: Record<string, Action> = {
-    Space: 'jump', KeyE: 'act', Enter: 'act', KeyR: 'reed', KeyF: 'launch', Escape: 'cancel',
+    Space: 'jump', KeyE: 'act', Enter: 'act', KeyF: 'launch', Escape: 'cancel',
     ArrowLeft: 'low', ArrowUp: 'mid', ArrowRight: 'high', Digit1: 'low', Digit2: 'mid', Digit3: 'high',
   };
   addEventListener('keydown', (e) => {
@@ -120,7 +120,7 @@ export function createInput(canvas: HTMLCanvasElement, onTouch: () => void): Inp
     lookYaw -= dz(gp.axes[2] ?? 0) * 2.6 * dt;
     lookPitch += dz(gp.axes[3] ?? 0) * 1.8 * dt;
     const now = gp.buttons.map((b) => b.pressed);
-    const map: [number, Action][] = [[0, 'jump'], [2, 'act'], [3, 'reed'], [7, 'launch'], [5, 'launch'], [1, 'cancel'], [14, 'low'], [12, 'mid'], [15, 'high']];
+    const map: [number, Action][] = [[0, 'jump'], [2, 'act'], [7, 'launch'], [5, 'launch'], [1, 'cancel'], [14, 'low'], [12, 'mid'], [15, 'high']];
     for (const [i, a] of map) if (now[i] && !padPrev[i]) presses.add(a);
     padPrev = now;
   };

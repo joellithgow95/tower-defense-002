@@ -36,7 +36,7 @@ describe('sandbox', () => {
     for (const p of PEOPLE) expect(groundHeight(p.x, p.z), p.id).toBeGreaterThan(-0.3);
   });
 
-  it('keeps the osprey tower out in the deep water, so the stumps are the only way up', () => {
+  it('keeps the osprey tower out in the deep water, so the drowned pillars are the only way up', () => {
     expect(groundHeight(PERCH.x, PERCH.z)).toBeLessThan(-1);
   });
 });

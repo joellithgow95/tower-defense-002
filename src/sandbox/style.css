@@ -9,8 +9,6 @@ button.primary { background: #c08a3e; border-color: #e3b46b; color: #1d1a14; fon
 
 #hud { position: fixed; top: max(10px, env(safe-area-inset-top)); left: 12px; right: 12px; display: flex; justify-content: space-between; pointer-events: none; }
 #hud > * { pointer-events: auto; }
-#quest { padding: 6px 12px; border-radius: 10px; background: #1d2433b3; font-size: 14px; }
-#stone-pips { letter-spacing: 2px; color: #bfe8ff; }
 #help-toggle { width: 36px; height: 36px; padding: 0; border-radius: 50%; margin-left: auto; }
 #help { position: fixed; top: 56px; right: 12px; max-width: min(420px, calc(100vw - 24px)); padding: 10px 14px; border-radius: 12px; background: #1d2433e6; font-size: 13px; }
 #help p + p { margin-top: 4px; }
@@ -27,6 +25,10 @@ button.primary { background: #c08a3e; border-color: #e3b46b; color: #1d1a14; fon
 #reticle.locked i { background: #ffd166; }
 #fade { position: fixed; inset: 0; background: #0e1a1a; opacity: 0; pointer-events: none; transition: opacity .25s; }
 #fade.on { opacity: .85; }
+#fade.slow { transition: opacity 2.2s; }
+#fade.slow.on { opacity: 1; transition: none; }
+#place { position: fixed; top: 22%; left: 0; right: 0; text-align: center; font: 600 clamp(30px, 7vw, 54px)/1.1 Georgia, serif; letter-spacing: .04em; color: #f4efe0; text-shadow: 0 2px 18px #1d2433aa; opacity: 0; transition: opacity 1s; pointer-events: none; }
+#place.show { opacity: 1; }
 
 #dialogue { position: fixed; left: 50%; bottom: max(16px, env(safe-area-inset-bottom)); transform: translateX(-50%); width: min(640px, calc(100vw - 24px)); padding: 14px 18px 16px; border-radius: 14px; background: #1d2433ee; border: 2px solid #56627f; }
 #speaker { font-size: 13px; letter-spacing: .06em; text-transform: uppercase; color: #e3b46b; margin-bottom: 4px; }
@@ -34,6 +36,8 @@ button.primary { background: #c08a3e; border-color: #e3b46b; color: #1d1a14; fon
 #choices { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 #choices:empty { display: none; }
 #choices button.sel { border-color: #ffd166; }
+#dialogue.narration { background: #1d2433cc; font-style: italic; }
+#dialogue.narration #speaker { display: none; }
 #more { position: absolute; right: 14px; bottom: 8px; font-size: 11px; opacity: .6; animation: bob 1s infinite; }
 @keyframes bob { 50% { transform: translateY(3px); } }
 
@@ -58,8 +62,8 @@ button.primary { background: #c08a3e; border-color: #e3b46b; color: #1d1a14; fon
 #buttons button { min-width: 64px; min-height: 52px; background: #1d2433b3; }
 #buttons .big { min-width: 84px; min-height: 84px; border-radius: 50%; }
 /* Panels own the screen: hide the touch controls under them so they can't steal taps. */
-body.talking #touch, body.singing #touch { display: none; }
-body.aiming #stick, body.aiming #btn-reed { display: none; }
+body.talking #touch, body.singing #touch, body.watching #touch { display: none; }
+body.aiming #stick { display: none; }
 #dialogue, #song { z-index: 10; }
 
 #intro { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 24px; text-align: center; background: radial-gradient(#1d2433cc, #1d2433f2); }

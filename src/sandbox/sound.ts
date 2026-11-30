@@ -51,5 +51,6 @@ export const sound = {
   splash: () => noise(0.4, 0.4, 700),
   rumble: () => { noise(3, 0.35, 160); tone(55, 3, 'sine', 0.15, 40); },
   blip: () => tone(880, 0.06, 'square', 0.02),
+  hum: () => { tone(110, 2.5, 'sine', 0.12, 116); tone(165, 2.5, 'sine', 0.06, 172); },
   jump: () => tone(300, 0.12, 'sine', 0.04, 520),
 };

@@ -1,16 +1,18 @@
 /**
- * The overworld sandbox: walk around the village between matches, talk to people,
- * climb to the osprey tower, call the osprey with the whistle reed and launch it at the calling stones.
+ * The overworld sandbox: an opening scene at the edge of Old Lyth.
+ * Wake on the lake shore, meet the settlers' camp, cross the broken causeway to the ruins of Lythgoe
+ * and find the people who never left. Climb the drowned pillars to the broken tower, play the song
+ * carved there, and launch the osprey once out over the lake.
  *
  * Run `npm run dev` and open /sandbox.html.
  */
 import * as THREE from 'three';
-import { PLAYER_COLORS, spiritModel } from '../game/models';
+import { PLAYER_COLORS } from '../game/models';
 import { createInput } from './input';
-import { PEOPLE, SIGNS, type Choice, type Person, type Talk } from './people';
-import { closestApproach, DEEP_WATER, newFlags, OSPREY_SONG, pushOut, songProgress, stonesRung, surfaceBelow, type Note, type Solid } from './rules';
+import { PEOPLE, PLACES, SIGNS, type Choice, type Person, type Talk } from './people';
+import { DEEP_WATER, inside, newFlags, OSPREY_SONG, pushOut, songProgress, surfaceBelow, type Note, type Solid } from './rules';
 import { sound, unlockAudio } from './sound';
-import { buildWorld, CARVING_SPOT, groundHeight, ospreyModel, personModel, REED_SPOT, START, STONES } from './world';
+import { AREAS, buildWorld, groundHeight, ospreyModel, personModel, REED_SPOT, START, travelerModel, type Figure } from './world';
 
 // ---------- feel: tweak these ----------
 const WALK_SPEED = 6.2;
@@ -19,9 +21,9 @@ const JUMP_SPEED = 10;
 const COYOTE = 0.12;       // seconds you can still jump after walking off an edge
 const JUMP_BUFFER = 0.12;  // seconds a jump press is remembered before landing
 const TALK_RANGE = 2.4;
-const OSPREY_SPEED = 26;
-const OSPREY_FLIGHT = 3.4; // seconds before the osprey turns back
-const AIM_ASSIST = 2.2;    // how close the aim line must pass a stone to lock on
+const OSPREY_SPEED = 24;
+const OSPREY_FLIGHT = 3.6; // seconds the camera rides behind the osprey
+const WATCH_LEAVING = 2.2; // seconds the camera then watches it fly off
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -43,13 +45,13 @@ resize();
 const world = buildWorld();
 const { scene } = world;
 const flags = newFlags();
-let songKnown = false;
+let sawReed = false;
 
 const showTouch = () => { $('touch').hidden = false; };
 const input = createInput(canvas, showTouch);
 if (matchMedia('(pointer: coarse)').matches) { input.touch = true; showTouch(); }
 
-// ---------- the player: your Wisp ----------
+// ---------- you: a traveller ----------
 const player = {
   pos: START.clone(),
   vel: new THREE.Vector3(),
@@ -58,30 +60,35 @@ const player = {
   coyote: 0,
   jumpBuffer: 0,
   safe: START.clone(),
-  heading: 0,
+  heading: 2.64, // looking out across the lake towards Lythgoe
+  stride: 0,
 };
-const avatar = new THREE.Group();
-const wisp = spiritModel('wisp', 'walk', 0);
-wisp.scale.setScalar(1.6);
-avatar.add(wisp);
-const glow = new THREE.PointLight(PLAYER_COLORS[0], 6, 7, 1.2);
-glow.position.y = 0.8;
+const you = travelerModel(PLAYER_COLORS[0]);
+const avatar = you.group;
+const glow = new THREE.PointLight(PLAYER_COLORS[0], 4, 6, 1.3);
+glow.position.set(0.4, 0.7, 0.2);
 avatar.add(glow);
 scene.add(avatar);
 
+/** Swings arms and legs by how fast a figure is moving. */
+function animateFigure(f: Figure, stride: number, speed: number, airborne = false) {
+  const swing = airborne ? 0.5 : Math.sin(stride) * Math.min(1, speed / WALK_SPEED) * 0.7;
+  f.legs.forEach((l, i) => { l.rotation.x = airborne ? (i ? -0.5 : 0.3) : (i ? swing : -swing); });
+  f.arms.forEach((a, i) => { a.rotation.x = airborne ? -0.6 : (i ? -swing : swing) * 0.8; });
+}
+
 // ---------- people ----------
-type Npc = { person: Person; model: THREE.Group; visits: number; marker: THREE.Mesh };
+type Npc = { person: Person; fig: Figure; visits: number; marker: THREE.Mesh };
 const markerMat = new THREE.MeshBasicMaterial({ color: 0xffd166 });
 const npcs: Npc[] = PEOPLE.map((person) => {
-  const model = personModel(person.look);
-  model.position.set(person.x, groundHeight(person.x, person.z), person.z);
-  model.rotation.y = person.facing;
-  scene.add(model);
+  const fig = personModel(person.look);
+  fig.group.position.set(person.x, groundHeight(person.x, person.z), person.z);
+  fig.group.rotation.y = person.facing;
+  scene.add(fig.group);
   world.solids.push({ kind: 'cyl', x: person.x, z: person.z, r: 0.4, top: 3 });
   const marker = new THREE.Mesh(new THREE.OctahedronGeometry(0.14, 0), markerMat);
-  marker.position.set(person.x, model.position.y + 2.3, person.z);
   scene.add(marker);
-  return { person, model, visits: 0, marker };
+  return { person, fig, visits: 0, marker };
 });
 
 // ---------- the osprey ----------
@@ -89,33 +96,31 @@ const osprey = ospreyModel();
 osprey.group.scale.setScalar(1.25);
 osprey.group.visible = false;
 scene.add(osprey.group);
-type BirdState = 'away' | 'arriving' | 'perched' | 'flying' | 'returning' | 'leaving';
-const bird = {
-  state: 'away' as BirdState,
-  t: 0,
-  from: new THREE.Vector3(),
-  ctrl: new THREE.Vector3(),
-  dir: new THREE.Vector3(),
-  hit: false,
-};
+type BirdState = 'away' | 'arriving' | 'perched' | 'flying' | 'leaving';
+const bird = { state: 'away' as BirdState, t: 0, from: new THREE.Vector3(), dir: new THREE.Vector3(), launched: false };
 
 // ---------- modes ----------
-type Mode = 'intro' | 'walk' | 'talk' | 'song' | 'aim';
+type Mode = 'intro' | 'walk' | 'talk' | 'song' | 'aim' | 'watch';
 let mode: Mode = 'intro';
-const cam = { yaw: Math.PI * 0.1, pitch: 0.38, dist: 7.5, lastManual: -10, pos: new THREE.Vector3(), aimYaw: 0, aimPitch: 0.15 };
+const cam = { yaw: -0.5, pitch: 0.32, dist: 7, lastManual: -10, aimYaw: 0, aimPitch: 0.12 };
 
 // ---------- HUD helpers ----------
 let toastTimer = 0;
-function toast(text: string, seconds = 3.2) {
+function toast(text: string, seconds = 3.4) {
   const el = $('toast');
   el.textContent = text;
   el.classList.add('show');
   clearTimeout(toastTimer);
   toastTimer = window.setTimeout(() => el.classList.remove('show'), seconds * 1000);
 }
-function updateQuest() {
-  $('quest').hidden = !flags.hasReed;
-  $('stone-pips').textContent = flags.stones.map((s) => (s ? '●' : '○')).join(' ');
+let placeTimer = 0;
+const seenPlaces = new Set<string>();
+function placeCard(name: string) {
+  const el = $('place');
+  el.textContent = name;
+  el.classList.add('show');
+  clearTimeout(placeTimer);
+  placeTimer = window.setTimeout(() => el.classList.remove('show'), 2800);
 }
 $('help-toggle').addEventListener('click', () => {
   const help = $('help');
@@ -124,12 +129,13 @@ $('help-toggle').addEventListener('click', () => {
 });
 
 // ---------- dialogue ----------
-const talk = { name: '', lines: [] as string[], i: 0, shown: 0, choices: [] as Choice[], sel: 0, after: null as Talk['after'] | null, npc: null as Npc | null, then: null as (() => void) | null };
+const talk = { lines: [] as string[], i: 0, shown: 0, choices: [] as Choice[], sel: 0, after: null as Talk['after'] | null, npc: null as Npc | null, then: null as (() => void) | null };
 function openTalk(name: string, t: Talk, npc: Npc | null = null, then: (() => void) | null = null) {
   mode = 'talk';
   document.body.classList.add('talking');
-  Object.assign(talk, { name, lines: t.lines, i: 0, shown: 0, choices: t.choices ?? [], sel: 0, after: t.after ?? null, npc, then });
+  Object.assign(talk, { lines: t.lines, i: 0, shown: 0, choices: t.choices ?? [], sel: 0, after: t.after ?? null, npc, then });
   $('dialogue').hidden = false;
+  $('dialogue').classList.toggle('narration', !name);
   $('speaker').textContent = name;
   renderChoices();
 }
@@ -167,7 +173,7 @@ $('dialogue').addEventListener('pointerdown', () => { if (mode === 'talk') advan
 function startMatch() {
   const url = document.body.dataset.matchUrl;
   if (url) location.href = url;
-  else toast('This is where the overworld would hand off to a Drowned Woods match.', 4);
+  else toast('This is where the story would hand off to a tower defense match.', 4);
 }
 
 // ---------- the whistle reed song ----------
@@ -177,15 +183,12 @@ const notchEls = OSPREY_SONG.map((n) => {
   $('notches').appendChild(s);
   return s;
 });
-const song = { played: [] as Note[], auto: -1, autoT: 0 };
-function openSong(auto: boolean) {
+const song = { played: [] as Note[] };
+function openSong() {
   mode = 'song';
   document.body.classList.add('singing');
   song.played = [];
-  song.auto = auto ? 0 : -1;
-  song.autoT = 0.3;
   notchEls.forEach((el) => el.classList.remove('hit'));
-  $('song-hint').textContent = auto ? 'You play the osprey song…' : 'Play the notches on the reed, left to right.';
   $('song').hidden = false;
 }
 function closeSong() {
@@ -203,45 +206,39 @@ function playNote(n: Note) {
     el.classList.remove('shake'); void el.offsetWidth; el.classList.add('shake');
     song.played = [];
     setTimeout(() => notchEls.forEach((e) => e.classList.remove('hit')), 250);
-    notchEls[0].classList.add('hit');
-    setTimeout(() => notchEls[0].classList.remove('hit'), 200);
     return;
   }
   notchEls[song.played.length - 1].classList.add('hit');
-  if (p === 'done') {
-    songKnown = true;
-    setTimeout(() => { closeSong(); callOsprey(); }, 500);
-  }
+  if (p === 'done') setTimeout(() => { closeSong(); callOsprey(); }, 500);
 }
 
-// ---------- osprey behaviour ----------
+// ---------- osprey: called once, launched once, gone ----------
 const arm = new THREE.Vector3();
 function armPosition(out: THREE.Vector3) {
-  const right = new THREE.Vector3(Math.cos(cam.yaw), 0, -Math.sin(cam.yaw));
-  // The osprey sits on your left so it doesn't block the over-the-right-shoulder aim.
-  return out.copy(player.pos).addScaledVector(right, -0.55).add(new THREE.Vector3(0, 1.3, 0));
+  // The osprey sits on your left arm so it doesn't block the over-the-right-shoulder aim.
+  const right = new THREE.Vector3(Math.cos(cam.aimYaw), 0, -Math.sin(cam.aimYaw));
+  return out.copy(player.pos).addScaledVector(right, -0.5).add(new THREE.Vector3(0, 1.45, 0));
 }
 function callOsprey() {
   sound.cry();
   bird.state = 'arriving';
   bird.t = 0;
-  bird.from.copy(player.pos).add(new THREE.Vector3(-35, 26, -25));
+  bird.from.copy(player.pos).add(new THREE.Vector3(-35, 22, -25));
   osprey.group.visible = true;
+  cam.aimYaw = cam.yaw;
   toast('An osprey answers the song.');
 }
-let aimTipShown = false;
 function enterAim() {
   mode = 'aim';
-  document.body.classList.add('aiming');
   cam.aimYaw = cam.yaw;
   cam.aimPitch = 0.12;
+  document.body.classList.add('aiming');
   $('reticle').hidden = false;
   $('btn-launch').hidden = false;
   $('btn-cancel').hidden = false;
   $('btn-jump').hidden = true;
   $('btn-act').hidden = true;
-  if (!aimTipShown) toast(input.touch ? 'Drag to aim, then Launch. ✕ sends it home.' : 'Drag to aim. Click, F or Space to launch. Esc sends it home.', 4);
-  aimTipShown = true;
+  toast(input.touch ? 'Drag to aim, then Launch.' : 'Drag to aim. Click, F or Space to launch.', 4);
 }
 function exitAim() {
   document.body.classList.remove('aiming');
@@ -250,145 +247,114 @@ function exitAim() {
   $('btn-cancel').hidden = true;
   $('btn-jump').hidden = false;
   $('btn-act').hidden = false;
-  if (mode === 'aim') mode = 'walk';
   cam.yaw = cam.aimYaw;
 }
 function aimDirection(out: THREE.Vector3) {
   const cp = Math.cos(cam.aimPitch);
   return out.set(-Math.sin(cam.aimYaw) * cp, Math.sin(cam.aimPitch), -Math.cos(cam.aimYaw) * cp);
 }
-/** The calling stone the aim line passes near, if any. */
-function lockedStone() {
-  const dir = aimDirection(new THREE.Vector3());
-  let best = -1, bestD = AIM_ASSIST;
-  STONES.forEach((s, i) => {
-    if (flags.stones[i]) return;
-    const { distance, along } = closestApproach(camera.position, dir, s);
-    if (along > 3 && along < OSPREY_SPEED * OSPREY_FLIGHT + 6 && distance < bestD) { bestD = distance; best = i; }
-  });
-  return best;
-}
 function launch() {
-  const target = lockedStone();
   armPosition(arm);
-  if (target >= 0) bird.dir.copy(STONES[target]).sub(arm).normalize();
-  else {
-    const aimPoint = camera.position.clone().addScaledVector(aimDirection(new THREE.Vector3()), 60);
-    bird.dir.copy(aimPoint).sub(arm).normalize();
-  }
+  const aimPoint = camera.position.clone().addScaledVector(aimDirection(new THREE.Vector3()), 60);
+  bird.dir.copy(aimPoint).sub(arm).normalize();
+  // Never dive straight into the lake: the osprey levels out at least a little.
+  bird.dir.y = Math.max(bird.dir.y, -0.15);
+  bird.dir.normalize();
   bird.state = 'flying';
   bird.t = 0;
-  bird.hit = false;
+  bird.launched = true;
   osprey.group.position.copy(arm);
+  $('toast').classList.remove('show');
   sound.whoosh();
-  $('reticle').hidden = true;
-  $('btn-launch').hidden = true;
+  exitAim();
+  mode = 'watch';
+  document.body.classList.add('watching');
 }
-function ringStone(i: number, t: number) {
-  flags.stones[i] = true;
-  world.stones[i].rungAt = t;
-  sound.ring();
-  updateQuest();
-  const rung = stonesRung(flags);
-  if (rung < 3) toast(`A calling stone rings out. (${rung}/3)`);
-  else {
-    toast(SIGNS.stonesDone, 5);
-    setTimeout(() => { sound.rumble(); flags.causewayRisen = true; world.causeway.rise = 0.0001; }, 1200);
-  }
-}
-
 function updateBird(t: number, dt: number) {
   if (bird.state === 'away') return;
   const g = osprey.group;
   bird.t += dt;
   const flap = (speed: number, amp: number) => osprey.wings.forEach((w, i) => { w.rotation.z = (i ? -1 : 1) * Math.sin(t * speed) * amp; });
   armPosition(arm);
-  if (bird.state === 'arriving' || bird.state === 'returning') {
-    const dur = bird.state === 'arriving' ? 2.6 : 1.6;
-    const k = Math.min(1, bird.t / dur);
-    const ctrl = bird.ctrl.copy(arm).add(new THREE.Vector3(0, 6, 0));
+  if (bird.state === 'arriving') {
+    const k = Math.min(1, bird.t / 2.6);
+    const ctrl = arm.clone().add(new THREE.Vector3(0, 6, 0));
     const a = new THREE.Vector3().lerpVectors(bird.from, ctrl, k), b = new THREE.Vector3().lerpVectors(ctrl, arm, k);
     const next = a.lerp(b, k);
-    const look = next.clone().add(next.clone().sub(g.position));
+    if (k < 0.98) g.lookAt(next.clone().multiplyScalar(2).sub(g.position));
     g.position.copy(next);
-    if (k < 0.98) g.lookAt(look);
     flap(k > 0.85 ? 22 : 9, k > 0.85 ? 1.1 : 0.6);
-    if (k >= 1) {
-      bird.state = 'perched';
-      if (mode === 'walk' || mode === 'aim') enterAim();
-    }
+    if (k >= 1) { bird.state = 'perched'; enterAim(); }
   } else if (bird.state === 'perched') {
     g.position.copy(arm);
     g.rotation.set(0, cam.aimYaw + Math.PI, 0);
     osprey.wings.forEach((w, i) => { w.rotation.z = (i ? -1 : 1) * (1.2 + Math.sin(t * 2) * 0.05); });
-  } else if (bird.state === 'flying') {
+  } else if (bird.state === 'flying' || bird.state === 'leaving') {
+    // It flies where you sent it, then climbs away into the mist.
+    if (bird.state === 'leaving') bird.dir.y = Math.min(0.5, bird.dir.y + dt * 0.25);
+    const floor = groundHeight(g.position.x, g.position.z) + 1.2;
+    if (g.position.y < Math.max(floor, 1.5)) bird.dir.y = Math.max(bird.dir.y, 0.25);
+    bird.dir.normalize();
     g.position.addScaledVector(bird.dir, OSPREY_SPEED * dt);
     g.lookAt(g.position.clone().add(bird.dir));
-    flap(14, 0.5);
-    for (const [i, s] of STONES.entries()) {
-      if (!flags.stones[i] && g.position.distanceTo(s) < 1.8) { ringStone(i, t); bird.hit = true; }
-    }
-    const below = g.position.y < groundHeight(g.position.x, g.position.z) + 0.3 || g.position.y < 0.2;
-    if (bird.hit || below || bird.t > OSPREY_FLIGHT) {
-      if (below) sound.splash();
-      bird.state = 'returning';
+    flap(bird.state === 'flying' ? 14 : 8, bird.state === 'flying' ? 0.5 : 0.7);
+    if (bird.state === 'flying' && bird.t > OSPREY_FLIGHT) {
+      bird.state = 'leaving';
       bird.t = 0;
-      bird.from.copy(g.position).add(new THREE.Vector3(0, 2, 0));
+      sound.cry();
+      flags.calledOsprey = true;
+      toast(SIGNS.osprey, 4.5);
+    } else if (bird.state === 'leaving' && bird.launched && bird.t > WATCH_LEAVING && mode === 'watch') {
+      // Back to you, with a blink rather than a long swoop.
+      mode = 'walk';
+      document.body.classList.remove('watching');
+      bird.launched = false;
+      $('fade').classList.add('on');
+      setTimeout(() => $('fade').classList.remove('on'), 250);
+      snapCamera = true;
+    } else if (bird.state === 'leaving' && bird.t > 6) {
+      bird.state = 'away';
+      g.visible = false;
     }
-  } else if (bird.state === 'leaving') {
-    g.position.add(new THREE.Vector3(-0.6, 0.5, -0.4).multiplyScalar(OSPREY_SPEED * dt));
-    g.lookAt(g.position.clone().add(new THREE.Vector3(-0.6, 0.5, -0.4)));
-    flap(10, 0.7);
-    if (bird.t > 2.5) { bird.state = 'away'; g.visible = false; }
   }
 }
 
 // ---------- what's nearby ----------
-type Target = { label: string; run: () => void; at: THREE.Vector3 };
+type Target = { label: string; run: () => void };
 function nearbyTarget(): Target | null {
   const p = player.pos;
   let best: Target | null = null, bestD = TALK_RANGE;
   for (const n of npcs) {
     const d = Math.hypot(n.person.x - p.x, n.person.z - p.z);
-    if (d < bestD && Math.abs(n.model.position.y - p.y) < 2) {
+    if (d < bestD && Math.abs(n.fig.group.position.y - p.y) < 2) {
       bestD = d;
-      best = { label: `Talk to ${n.person.name}`, at: n.model.position, run: () => {
-        n.model.rotation.y = Math.atan2(p.x - n.person.x, p.z - n.person.z);
-        openTalk(n.person.name, n.person.talk(flags, n.visits), n, () => { n.model.rotation.y = n.person.facing; });
+      best = { label: `Talk to ${n.person.name}`, run: () => {
+        n.fig.group.rotation.y = Math.atan2(p.x - n.person.x, p.z - n.person.z);
+        openTalk(n.person.name, n.person.talk(flags, n.visits), n, () => { n.fig.group.rotation.y = n.person.facing; });
       } };
     }
   }
-  if (p.distanceTo(REED_SPOT) < 2) best = {
-    label: flags.hasReed ? 'Look at the carving' : 'Pluck the whistle reed', at: REED_SPOT,
+  if (p.distanceTo(REED_SPOT) < 2 && bird.state === 'away') best = {
+    label: 'Play the whistle reed',
     run: () => {
-      if (!flags.hasReed) {
-        flags.hasReed = true;
-        updateQuest();
-        $('btn-reed').hidden = false;
-        openTalk('Whistle reed', { lines: SIGNS.reed }, null, () => openSong(false));
-      } else openSong(false);
+      if (sawReed) openSong();
+      else { sawReed = true; openTalk('', { lines: SIGNS.reed }, null, openSong); }
     },
-  };
-  if (flags.causewayRisen && p.distanceTo(CARVING_SPOT) < 2.8) best = {
-    label: 'Read the carving', at: CARVING_SPOT,
-    run: () => { flags.readCarving = true; openTalk('Old carving', { lines: SIGNS.carving }); },
   };
   return best;
 }
 
 // ---------- player movement ----------
-const tmp = new THREE.Vector3();
+let respawnedOnce = false;
 function movePlayer(dt: number, t: number) {
-  // Ride whatever you're standing on.
-  for (const m of world.movers) if (player.on === m.solid) player.pos.z += m.dz;
+  for (const m of world.movers) if (player.on === m.solid) player.pos.z += m.dz; // ride what you stand on
 
   const canMove = mode === 'walk';
   const mx = canMove ? input.move.x : 0, my = canMove ? input.move.y : 0;
-  const fwd = tmp.set(-Math.sin(cam.yaw), 0, -Math.cos(cam.yaw));
+  const fwd = new THREE.Vector3(-Math.sin(cam.yaw), 0, -Math.cos(cam.yaw));
   const right = new THREE.Vector3(Math.cos(cam.yaw), 0, -Math.sin(cam.yaw));
   const want = fwd.multiplyScalar(my).addScaledVector(right, mx).multiplyScalar(WALK_SPEED);
-  const accel = player.grounded ? 16 : 6;
-  const k = 1 - Math.exp(-accel * dt);
+  const k = 1 - Math.exp(-(player.grounded ? 16 : 6) * dt);
   player.vel.x += (want.x - player.vel.x) * k;
   player.vel.z += (want.z - player.vel.z) * k;
   if (Math.hypot(mx, my) > 0.1) player.heading = Math.atan2(want.x, want.z);
@@ -408,8 +374,7 @@ function movePlayer(dt: number, t: number) {
   const was = player.grounded;
   const moved = pushOut(world.solids, player.pos.x + player.vel.x * dt, player.pos.z + player.vel.z * dt, player.pos.y);
   player.pos.x = moved.x; player.pos.z = moved.z;
-  const ground = groundHeight(moved.x, moved.z);
-  const { height, on } = surfaceBelow(world.solids, ground, moved.x, moved.z, player.pos.y);
+  const { height, on } = surfaceBelow(world.solids, groundHeight(moved.x, moved.z), moved.x, moved.z, player.pos.y);
   const nextY = player.pos.y + player.vel.y * dt;
   if (player.vel.y <= 0 && (nextY <= height || (was && player.pos.y - height < 0.3))) {
     player.pos.y = height;
@@ -429,26 +394,38 @@ function movePlayer(dt: number, t: number) {
     setTimeout(() => $('fade').classList.remove('on'), 350);
     player.pos.copy(player.safe);
     player.vel.set(0, 0, 0);
-    if (!respawnedOnce) { toast('The dark water swallows your light and spits you back out.'); respawnedOnce = true; }
+    if (!respawnedOnce) { toast("The lake is deeper than it looks. You haul yourself back out."); respawnedOnce = true; }
   } else if (player.grounded && height >= -0.3 && !world.movers.some((m) => m.solid === player.on)) {
     player.safe.copy(player.pos);
   }
 
   avatar.position.copy(player.pos);
-  avatar.position.y += Math.sin(t * 3) * 0.05 + 0.05;
+  const speed = Math.hypot(player.vel.x, player.vel.z);
+  player.stride += dt * speed * 1.7;
+  animateFigure(you, player.stride, player.grounded ? speed : 0, !player.grounded);
   const turn = mode === 'aim' ? cam.aimYaw + Math.PI : player.heading;
   avatar.rotation.y += Math.atan2(Math.sin(turn - avatar.rotation.y), Math.cos(turn - avatar.rotation.y)) * Math.min(1, dt * 12);
+
+  // Place names, the first time you walk in.
+  for (const [key, inside] of Object.entries(AREAS) as [keyof typeof AREAS, (x: number, z: number) => boolean][]) {
+    if (!seenPlaces.has(key) && inside(player.pos.x, player.pos.z) && player.grounded) {
+      seenPlaces.add(key);
+      placeCard(PLACES[key]);
+      if (key === 'lythgoe') flags.sawLythgoe = true;
+    }
+  }
+  void t;
 }
-let respawnedOnce = false;
 
 // ---------- camera ----------
-const lookAt = new THREE.Vector3();
+let snapCamera = false;
 function moveCamera(dt: number, t: number) {
   const look = input.takeLook();
   const k = 1 - Math.exp(-10 * dt);
-  if (mode === 'aim' && bird.state === 'perched') {
-    cam.aimYaw += look.yaw * 0.7;
-    cam.aimPitch = THREE.MathUtils.clamp(cam.aimPitch + look.pitch * 0.7, -0.55, 0.8);
+  if (bird.state === 'leaving' && mode === 'watch') {
+    // Hold still and watch it go.
+    camera.lookAt(osprey.group.position);
+    return;
   }
   if (bird.state === 'flying') {
     const target = osprey.group.position.clone().addScaledVector(bird.dir, -4.5).add(new THREE.Vector3(0, 1.3, 0));
@@ -456,13 +433,17 @@ function moveCamera(dt: number, t: number) {
     camera.lookAt(osprey.group.position);
     return;
   }
-  if (mode === 'aim' || bird.state === 'returning') {
+  if (mode === 'aim') {
+    if (bird.state === 'perched') {
+      cam.aimYaw += look.yaw * 0.7;
+      cam.aimPitch = THREE.MathUtils.clamp(cam.aimPitch + look.pitch * 0.7, -0.45, 0.8);
+    }
     const dir = aimDirection(new THREE.Vector3());
     const right = new THREE.Vector3(Math.cos(cam.aimYaw), 0, -Math.sin(cam.aimYaw));
-    const target = player.pos.clone().add(new THREE.Vector3(0, 2.1, 0)).addScaledVector(right, camera.aspect < 0.8 ? 0.7 : 1.5).addScaledVector(dir, camera.aspect < 0.8 ? -4 : -3.4); // narrower shoulder offset on a tall phone screen
-    camera.position.lerp(target, bird.state === 'returning' ? 1 - Math.exp(-4 * dt) : k);
+    const tall = camera.aspect < 0.8; // a narrower shoulder offset on a tall phone screen
+    const target = player.pos.clone().add(new THREE.Vector3(0, 2.5, 0)).addScaledVector(right, tall ? 0.85 : 1.6).addScaledVector(dir, tall ? -5 : -4.2);
+    camera.position.lerp(target, k);
     camera.lookAt(camera.position.clone().addScaledVector(dir, 10));
-    $('reticle').classList.toggle('locked', bird.state === 'perched' && lockedStone() >= 0);
     return;
   }
   if (look.yaw || look.pitch) cam.lastManual = t;
@@ -471,10 +452,18 @@ function moveCamera(dt: number, t: number) {
   // Gentle follow: the camera leans round as you walk sideways.
   if (mode === 'walk' && t - cam.lastManual > 0.6) cam.yaw -= input.move.x * 0.9 * dt;
   const cp = Math.cos(cam.pitch);
-  const focus = lookAt.copy(player.pos).add(new THREE.Vector3(0, 1.2, 0));
+  const focus = player.pos.clone().add(new THREE.Vector3(0, 1.4, 0));
   const target = focus.clone().add(new THREE.Vector3(Math.sin(cam.yaw) * cp, Math.sin(cam.pitch), Math.cos(cam.yaw) * cp).multiplyScalar(cam.dist));
+  // Don't let walls and columns get between the camera and you: pull in until the view is clear.
+  const step = target.clone().sub(focus).divideScalar(12);
+  const probe = focus.clone();
+  for (let i = 0; i < 12; i++) {
+    probe.add(step);
+    if (world.solids.some((s) => s.top > probe.y - 0.3 && inside(s, probe.x, probe.z, 0.3))) { target.copy(probe.sub(step)); break; }
+  }
   target.y = Math.max(target.y, groundHeight(target.x, target.z) + 0.4, 0.4);
-  camera.position.lerp(target, k);
+  camera.position.lerp(target, snapCamera ? 1 : k);
+  snapCamera = false;
   camera.lookAt(focus);
 }
 
@@ -487,13 +476,18 @@ function frame() {
   elapsed += dt;
   const t = elapsed;
   const modeBefore = mode;
-  world.update(t, dt);
-  if (world.causeway.rise > 0 && world.causeway.rise < 1) world.causeway.rise = Math.min(1, world.causeway.rise + dt / 4);
+  const { mechanism } = world.update(t, dt, player.pos);
+  if (mechanism > 0.55 && !flags.heardMechanism) {
+    flags.heardMechanism = true;
+    sound.hum();
+    toast('The old ring starts to hum as you come near.');
+  }
 
   if (mode === 'talk') {
     if (input.pressed('act') || input.pressed('jump')) advanceTalk();
-    if (talk.choices.length && $('choices').childElementCount) {
-      if (input.pressed('low') || input.pressed('high')) { talk.sel = (talk.sel + 1) % talk.choices.length; renderChoices(); }
+    if (talk.choices.length && $('choices').childElementCount && (input.pressed('low') || input.pressed('high'))) {
+      talk.sel = (talk.sel + 1) % talk.choices.length;
+      renderChoices();
     }
     const line = talk.lines[talk.i];
     if (talk.shown < line.length) {
@@ -503,51 +497,42 @@ function frame() {
     $('line').textContent = line.slice(0, Math.floor(talk.shown));
     $('more').hidden = talk.shown < line.length || !!$('choices').childElementCount;
   } else if (mode === 'song') {
-    if (song.auto >= 0) {
-      song.autoT -= dt;
-      if (song.autoT <= 0 && song.auto < OSPREY_SONG.length) { playNote(OSPREY_SONG[song.auto]); song.auto++; song.autoT = 0.32; }
-    } else {
-      for (const n of ['low', 'mid', 'high'] as const) if (input.pressed(n)) playNote(n);
-    }
+    for (const n of ['low', 'mid', 'high'] as const) if (input.pressed(n)) playNote(n);
     if (input.pressed('cancel')) closeSong();
   } else if (mode === 'walk') {
     const target = nearbyTarget();
-    const key = input.touch ? '' : '<kbd>E</kbd>';
-    const text = target ? `${key}${target.label}` : '';
+    const text = target ? `${input.touch ? '' : '<kbd>E</kbd>'}${target.label}` : '';
     if (text !== prompt) { $('prompt').innerHTML = text; prompt = text; }
     $('btn-act').style.opacity = target ? '1' : '0.45';
     if (target && input.pressed('act')) { $('prompt').innerHTML = prompt = ''; target.run(); }
-    if (input.pressed('reed')) {
-      if (!flags.hasReed) toast("You don't have anything to play.");
-      else if (bird.state === 'away') openSong(songKnown);
-      else if (bird.state === 'perched') enterAim();
-    }
   } else if (mode === 'aim') {
     if (bird.state === 'perched' && (input.pressed('launch') || input.pressed('jump'))) launch();
-    if (input.pressed('cancel') && bird.state === 'perched') {
+    if (bird.state === 'perched' && input.pressed('cancel')) {
       exitAim();
+      mode = 'walk';
       bird.state = 'leaving';
       bird.t = 0;
+      bird.dir.set(-0.6, 0.5, -0.4).normalize();
       sound.cry();
     }
   }
-  if (mode !== 'walk' && prompt) { $('prompt').innerHTML = prompt = ''; }
-  // A press that closed a menu shouldn't also make you jump.
+  if (mode !== 'walk' && prompt) $('prompt').innerHTML = prompt = '';
+  // A press that closed a panel shouldn't also make you jump.
   if (mode !== modeBefore) input.endFrame();
 
   movePlayer(dt, t);
   updateBird(t, dt);
   moveCamera(dt, t);
 
-  // People: bob the marker over anyone you haven't talked to yet.
+  // A marker bobs over anyone you haven't talked to yet.
   for (const n of npcs) {
     n.marker.visible = n.visits === 0;
-    n.marker.position.y = n.model.position.y + 2.3 + Math.sin(t * 3 + n.person.x) * 0.08;
+    n.marker.position.set(n.person.x, n.fig.group.position.y + 2.3 + Math.sin(t * 3 + n.person.x) * 0.08, n.person.z);
     n.marker.rotation.y = t * 2;
   }
 
-  // Keep the sun's shadow box centred on the player.
-  world.sun.position.copy(player.pos).add(new THREE.Vector3(20, 40, 15));
+  // Keep the low dawn sun's shadow box centred on you.
+  world.sun.position.copy(player.pos).add(new THREE.Vector3(45, 22, -12));
   world.sun.target.position.copy(player.pos);
 
   input.endFrame();
@@ -555,15 +540,20 @@ function frame() {
   requestAnimationFrame(frame);
 }
 
-// ---------- start ----------
-camera.position.set(START.x + 4, 4, START.z + 8);
+// ---------- start: you wake on the shingle ----------
+camera.position.set(START.x - 3, 3, START.z + 6);
 $('begin').addEventListener('click', () => {
   unlockAudio();
   $('intro').hidden = true;
+  $('fade').classList.add('on', 'slow');
+  setTimeout(() => $('fade').classList.remove('on'), 50);
+  setTimeout(() => $('fade').classList.remove('slow'), 2500);
   mode = 'walk';
-  toast(input.touch ? 'Walk with the stick. Drag the screen to look.' : 'WASD to walk, drag to look, E to talk.', 4);
+  setTimeout(() => openTalk('', { lines: SIGNS.wake }, null, () => {
+    toast(input.touch ? 'Walk with the stick. Drag the screen to look.' : 'WASD to walk, drag to look, E to talk.', 4);
+    setTimeout(() => placeCard('Old Lyth'), 600);
+  }), 1400);
 });
-updateQuest();
 frame();
 
 // Handy for playtesting from the browser console: `sandbox.flags`, `sandbox.teleport(x, y, z)`.
