@@ -16,6 +16,7 @@ this repo: other contributors can't load them.
 | `content/` | Towers, troops, spirits, terrain, machines, rules and maps as JSON. Most balance and map changes live only here |
 | `src/core/` | The game itself: no graphics, no browser. Strict rules below |
 | `src/game/` | Three.js drawing (`view.ts`), models (`models.ts`), controls (`main.ts`), HTML styles |
+| `src/sandbox/` | The overworld sandbox prototype (`sandbox.html`): walking around between matches. People and lines in `people.ts`, the map in `world.ts`. Not part of the match; see [`docs/gameplay/overworld-sandbox.md`](docs/gameplay/overworld-sandbox.md) |
 | `tests/` | Vitest tests |
 | `src/net/` | Online play with no networking code: the message protocol, the room rules (`room.ts`) and lockstep (`lockstep.ts`). Same strict rules as `src/core/`, so tests can run it |
 | `worker/` | The Cloudflare Worker and Durable Object that host rooms; it only moves messages between browsers and `src/net/room.ts`. Deployed by `.github/workflows/deploy.yml` on merge to `main`; the hostname lives in `joellithgow95/jlithgow-ops` |

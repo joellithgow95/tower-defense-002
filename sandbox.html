@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+  <title>Old Lyth sandbox</title>
+  <link rel="stylesheet" href="/src/sandbox/style.css" />
+</head>
+<body data-match-url="./">
+  <canvas id="view"></canvas>
+
+  <div id="hud">
+    <div id="quest" hidden>Calling stones <span id="stone-pips">○ ○ ○</span></div>
+    <button id="help-toggle" aria-expanded="false">?</button>
+  </div>
+  <div id="help" hidden>
+    <p><b>Keyboard</b> WASD walk · drag to look · Space jump · E talk · R reed · click/F launch · Esc cancel</p>
+    <p><b>Gamepad</b> sticks walk &amp; look · A jump · X talk · Y reed · RT launch · B cancel</p>
+    <p><b>Touch</b> left stick walks · drag to look · buttons on the right</p>
+  </div>
+  <div id="toast" role="status"></div>
+  <div id="prompt"></div>
+  <div id="reticle" hidden><i></i></div>
+  <div id="fade"></div>
+
+  <section id="dialogue" hidden>
+    <h2 id="speaker"></h2>
+    <p id="line"></p>
+    <nav id="choices"></nav>
+    <span id="more">▼</span>
+  </section>
+
+  <section id="song" hidden>
+    <h2>The carving</h2>
+    <div id="notches"></div>
+    <nav>
+      <button data-action="low">← low</button>
+      <button data-action="mid">↑ mid</button>
+      <button data-action="high">→ high</button>
+    </nav>
+    <p id="song-hint">Play the notches on the reed, left to right.</p>
+  </section>
+
+  <div id="touch" hidden>
+    <div id="stick"><div id="knob"></div></div>
+    <div id="buttons">
+      <button data-action="reed" id="btn-reed" hidden>Reed</button>
+      <button data-action="cancel" id="btn-cancel" hidden>✕</button>
+      <button data-action="act" id="btn-act">Act</button>
+      <button data-action="launch" id="btn-launch" class="big" hidden>Launch</button>
+      <button data-action="jump" id="btn-jump" class="big">Jump</button>
+    </div>
+  </div>
+
+  <section id="intro">
+    <h1>Old Lyth</h1>
+    <p class="sub">An overworld sandbox for Tower Defense 002</p>
+    <p>Wander the village, talk to people, and find the way up to where the ospreys nest.</p>
+    <button id="begin" class="primary">Begin</button>
+    <p class="small">Placeholder lore and art. Nothing here is canon.</p>
+  </section>
+
+  <script type="module" src="/src/sandbox/main.ts"></script>
+</body>
+</html>
