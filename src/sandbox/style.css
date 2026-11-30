@@ -38,6 +38,7 @@ button.primary { background: #c08a3e; border-color: #e3b46b; color: #1d1a14; fon
 @keyframes bob { 50% { transform: translateY(3px); } }
 
 #song { position: fixed; left: 50%; bottom: max(16px, env(safe-area-inset-bottom)); transform: translateX(-50%); width: min(420px, calc(100vw - 24px)); padding: 14px 18px; border-radius: 14px; background: #2a2b25ee; border: 2px solid #8c8a78; text-align: center; }
+#song .close { position: absolute; top: 8px; right: 8px; width: 40px; height: 40px; padding: 0; border-radius: 50%; }
 #song h2 { font-size: 13px; letter-spacing: .06em; text-transform: uppercase; color: #d6d3a4; }
 #notches { display: flex; justify-content: center; gap: 22px; height: 70px; margin: 10px 0; }
 #notches span { width: 16px; height: 34px; border-radius: 4px; background: #6f6a5d; align-self: center; transition: background .15s, box-shadow .15s; }
@@ -56,7 +57,10 @@ button.primary { background: #c08a3e; border-color: #e3b46b; color: #1d1a14; fon
 #buttons { position: fixed; right: max(16px, env(safe-area-inset-right)); bottom: max(24px, env(safe-area-inset-bottom)); display: grid; grid-template-columns: auto auto; gap: 10px; align-items: end; }
 #buttons button { min-width: 64px; min-height: 52px; background: #1d2433b3; }
 #buttons .big { min-width: 84px; min-height: 84px; border-radius: 50%; }
-body.talking #touch, body.singing #touch #buttons > :not(#btn-cancel) { visibility: hidden; }
+/* Panels own the screen: hide the touch controls under them so they can't steal taps. */
+body.talking #touch, body.singing #touch { display: none; }
+body.aiming #stick, body.aiming #btn-reed { display: none; }
+#dialogue, #song { z-index: 10; }
 
 #intro { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 24px; text-align: center; background: radial-gradient(#1d2433cc, #1d2433f2); }
 #intro h1 { font: 600 44px/1 Georgia, serif; letter-spacing: .04em; color: #e9e1c6; }

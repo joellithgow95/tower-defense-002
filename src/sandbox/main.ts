@@ -187,11 +187,9 @@ function openSong(auto: boolean) {
   notchEls.forEach((el) => el.classList.remove('hit'));
   $('song-hint').textContent = auto ? 'You play the osprey song…' : 'Play the notches on the reed, left to right.';
   $('song').hidden = false;
-  $('btn-cancel').hidden = false;
 }
 function closeSong() {
   $('song').hidden = true;
-  $('btn-cancel').hidden = true;
   document.body.classList.remove('singing');
   mode = 'walk';
 }
@@ -234,6 +232,7 @@ function callOsprey() {
 let aimTipShown = false;
 function enterAim() {
   mode = 'aim';
+  document.body.classList.add('aiming');
   cam.aimYaw = cam.yaw;
   cam.aimPitch = 0.12;
   $('reticle').hidden = false;
@@ -245,6 +244,7 @@ function enterAim() {
   aimTipShown = true;
 }
 function exitAim() {
+  document.body.classList.remove('aiming');
   $('reticle').hidden = true;
   $('btn-launch').hidden = true;
   $('btn-cancel').hidden = true;
@@ -459,7 +459,7 @@ function moveCamera(dt: number, t: number) {
   if (mode === 'aim' || bird.state === 'returning') {
     const dir = aimDirection(new THREE.Vector3());
     const right = new THREE.Vector3(Math.cos(cam.aimYaw), 0, -Math.sin(cam.aimYaw));
-    const target = player.pos.clone().add(new THREE.Vector3(0, 2.1, 0)).addScaledVector(right, 1.5).addScaledVector(dir, -3.4);
+    const target = player.pos.clone().add(new THREE.Vector3(0, 2.1, 0)).addScaledVector(right, camera.aspect < 0.8 ? 0.7 : 1.5).addScaledVector(dir, camera.aspect < 0.8 ? -4 : -3.4); // narrower shoulder offset on a tall phone screen
     camera.position.lerp(target, bird.state === 'returning' ? 1 - Math.exp(-4 * dt) : k);
     camera.lookAt(camera.position.clone().addScaledVector(dir, 10));
     $('reticle').classList.toggle('locked', bird.state === 'perched' && lockedStone() >= 0);
