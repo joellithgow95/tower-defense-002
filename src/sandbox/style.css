@@ -1,0 +1,74 @@
+* { box-sizing: border-box; margin: 0; }
+html, body { height: 100%; }
+body { overflow: hidden; background: #b4bfb2; color: #f4f1e8; font: 15px/1.45 system-ui, sans-serif; -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; }
+canvas { display: block; width: 100vw; height: 100dvh; touch-action: none; }
+[hidden] { display: none !important; }
+button { font: inherit; color: inherit; background: #2b3346e6; border: 2px solid #56627f; border-radius: 12px; padding: 8px 14px; cursor: pointer; touch-action: manipulation; }
+button:hover { background: #38425b; }
+button.primary { background: #c08a3e; border-color: #e3b46b; color: #1d1a14; font-weight: 600; }
+
+#hud { position: fixed; top: max(10px, env(safe-area-inset-top)); left: 12px; right: 12px; display: flex; justify-content: space-between; pointer-events: none; }
+#hud > * { pointer-events: auto; }
+#help-toggle { width: 36px; height: 36px; padding: 0; border-radius: 50%; margin-left: auto; }
+#help { position: fixed; top: 56px; right: 12px; max-width: min(420px, calc(100vw - 24px)); padding: 10px 14px; border-radius: 12px; background: #1d2433e6; font-size: 13px; }
+#help p + p { margin-top: 4px; }
+
+#toast { position: fixed; top: 64px; left: 50%; transform: translateX(-50%); max-width: calc(100vw - 32px); padding: 8px 16px; border-radius: 12px; background: #1d2433d9; text-align: center; opacity: 0; transition: opacity .4s; pointer-events: none; }
+#toast.show { opacity: 1; }
+#prompt { position: fixed; bottom: 34%; left: 50%; transform: translateX(-50%); padding: 6px 14px; border-radius: 999px; background: #1d2433cc; font-size: 14px; pointer-events: none; white-space: nowrap; }
+#prompt:empty { display: none; }
+#prompt kbd { font: 600 12px system-ui; padding: 1px 6px; margin-right: 6px; border-radius: 5px; background: #f4f1e8; color: #1d2433; }
+
+#reticle { position: fixed; left: 50%; top: 50%; width: 46px; height: 46px; margin: -23px 0 0 -23px; border: 2px solid #f4f1e8cc; border-radius: 50%; pointer-events: none; transition: transform .15s, border-color .15s; }
+#reticle i { position: absolute; left: 50%; top: 50%; width: 6px; height: 6px; margin: -3px; border-radius: 50%; background: #f4f1e8; }
+#reticle.locked { border-color: #ffd166; transform: scale(.75); box-shadow: 0 0 12px #ffd166; }
+#reticle.locked i { background: #ffd166; }
+#fade { position: fixed; inset: 0; background: #0e1a1a; opacity: 0; pointer-events: none; transition: opacity .25s; }
+#fade.on { opacity: .85; }
+#fade.slow { transition: opacity 2.2s; }
+#fade.slow.on { opacity: 1; transition: none; }
+#place { position: fixed; top: 22%; left: 0; right: 0; text-align: center; font: 600 clamp(30px, 7vw, 54px)/1.1 Georgia, serif; letter-spacing: .04em; color: #f4efe0; text-shadow: 0 2px 18px #1d2433aa; opacity: 0; transition: opacity 1s; pointer-events: none; }
+#place.show { opacity: 1; }
+
+#dialogue { position: fixed; left: 50%; bottom: max(16px, env(safe-area-inset-bottom)); transform: translateX(-50%); width: min(640px, calc(100vw - 24px)); padding: 14px 18px 16px; border-radius: 14px; background: #1d2433ee; border: 2px solid #56627f; }
+#speaker { font-size: 13px; letter-spacing: .06em; text-transform: uppercase; color: #e3b46b; margin-bottom: 4px; }
+#line { min-height: 3em; font-size: 16px; }
+#choices { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+#choices:empty { display: none; }
+#choices button.sel { border-color: #ffd166; }
+#dialogue.narration { background: #1d2433cc; font-style: italic; }
+#dialogue.narration #speaker { display: none; }
+#more { position: absolute; right: 14px; bottom: 8px; font-size: 11px; opacity: .6; animation: bob 1s infinite; }
+@keyframes bob { 50% { transform: translateY(3px); } }
+
+#song { position: fixed; left: 50%; bottom: max(16px, env(safe-area-inset-bottom)); transform: translateX(-50%); width: min(420px, calc(100vw - 24px)); padding: 14px 18px; border-radius: 14px; background: #2a2b25ee; border: 2px solid #8c8a78; text-align: center; }
+#song .close { position: absolute; top: 8px; right: 8px; width: 40px; height: 40px; padding: 0; border-radius: 50%; }
+#song h2 { font-size: 13px; letter-spacing: .06em; text-transform: uppercase; color: #d6d3a4; }
+#notches { display: flex; justify-content: center; gap: 22px; height: 70px; margin: 10px 0; }
+#notches span { width: 16px; height: 34px; border-radius: 4px; background: #6f6a5d; align-self: center; transition: background .15s, box-shadow .15s; }
+#notches span.low { align-self: flex-end; }
+#notches span.high { align-self: flex-start; }
+#notches span.hit { background: #fff6c2; box-shadow: 0 0 12px #fff6c2; }
+#song nav { display: flex; gap: 8px; justify-content: center; }
+#song nav button { flex: 1; padding: 12px 0; }
+#song-hint { margin-top: 8px; font-size: 13px; opacity: .75; }
+#song.shake { animation: shake .35s; }
+@keyframes shake { 25% { transform: translateX(calc(-50% - 8px)); } 75% { transform: translateX(calc(-50% + 8px)); } }
+
+#touch { position: fixed; inset: auto 0 0 0; height: 0; }
+#stick { position: fixed; left: max(20px, env(safe-area-inset-left)); bottom: max(24px, env(safe-area-inset-bottom)); width: 130px; height: 130px; border-radius: 50%; background: #1d243355; border: 2px solid #f4f1e855; touch-action: none; }
+#knob { position: absolute; left: 50%; top: 50%; width: 56px; height: 56px; margin: -28px; border-radius: 50%; background: #f4f1e8aa; }
+#buttons { position: fixed; right: max(16px, env(safe-area-inset-right)); bottom: max(24px, env(safe-area-inset-bottom)); display: grid; grid-template-columns: auto auto; gap: 10px; align-items: end; }
+#buttons button { min-width: 64px; min-height: 52px; background: #1d2433b3; }
+#buttons .big { min-width: 84px; min-height: 84px; border-radius: 50%; }
+/* Panels own the screen: hide the touch controls under them so they can't steal taps. */
+body.talking #touch, body.singing #touch, body.watching #touch { display: none; }
+body.aiming #stick { display: none; }
+#dialogue, #song { z-index: 10; }
+
+#intro { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 24px; text-align: center; background: radial-gradient(#1d2433cc, #1d2433f2); }
+#intro h1 { font: 600 44px/1 Georgia, serif; letter-spacing: .04em; color: #e9e1c6; }
+#intro .sub { color: #e3b46b; }
+#intro p { max-width: 380px; }
+#intro .small { font-size: 12px; opacity: .6; }
+#intro button { font-size: 18px; padding: 12px 36px; }
