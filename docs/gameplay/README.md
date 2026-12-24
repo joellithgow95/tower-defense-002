@@ -8,3 +8,4 @@ Existing rules remain in [design.md](../design.md).
 - [Map machinery and events](map-events.md): carry, hold and tend; event pacing; the Drowned Woods board — exploratory
 - [The sluice](sluice.md): the first map machine, a gate that opens fords and turns the Drowned Woods lane into a maze; the hold tug-of-war and the first PR — exploratory
 
+- [Match objectives](objectives.md): extension point for alternate victory conditions — proposed

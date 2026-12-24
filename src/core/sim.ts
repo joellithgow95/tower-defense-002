@@ -4,6 +4,7 @@
  * Keep it that way: whole numbers only, and no Math.random, Date, sin, cos or sqrt.
  */
 import { blockedCells, cellCosts, distances, machineCells, neighbours, nextStep, terrainAt, terrainFromRows, terrainIds, terrainWith } from './grid';
+import { evaluateObjective } from './objectives';
 import type { Action, Config, GameEvent, Player, Refusal, Spirit, SpiritDef, State, TargetingStrategy, Tower, Troop } from './types';
 
 export const TICKS_PER_SECOND = 60;
@@ -542,8 +543,7 @@ export function step(s: State, cfg: Config, actions: Action[] = []): GameEvent[]
   moveTroops(s, cfg, blocked, toCastles, cost, events);
 
   for (const p of standing) if (!alive(s, p)) knockOut(s, p, events);
-  const teamsLeft = new Set(players(s).filter((p) => alive(s, p)).map((p) => s.teams[p]));
-  if (teamsLeft.size <= 1) s.winner = teamsLeft.size === 1 ? [...teamsLeft][0] : 'draw';
+  s.winner = evaluateObjective(s, cfg.objective);
   return events;
 }
 
