@@ -1,9 +1,10 @@
 /**
- * A very simple opponent: now and then it builds near an enemy's route, and it attacks the weakest enemy once its garrison is big enough.
+ * A very simple opponent: it places a modest defense near enemies' routes, expands spawners across its land,
+ * and launches waves at the weakest enemy once its garrison fills up.
  * Its spirit stays on its castle and flies as the wisp to build anywhere on its land, unless it is a keeper (below).
  */
 import { blockedCells, cellCosts, distances, nextStep } from './grid';
-import { CELL, alive, checkBuild, enemies, machineInReach, players, spiritDef, walkable } from './sim';
+import { CELL, alive, checkBuild, enemies, garrisonRoom, inTerritory, machineInReach, players, spiritDef, walkable } from './sim';
 import type { Action, Config, Player, SpiritMode, State } from './types';
 
 export interface BotOptions {
@@ -28,7 +29,8 @@ export function rng(seed: number) {
 export function createBot(player: Player, seed: number, options: BotOptions = {}) {
   const random = rng(seed);
   let want: string | null = null;
-  let attackAt = 4 + (random() % 6);
+  let attackShare = 60 + (random() % 41);
+  const maxShooters = 7 + (random() % 2);
   const keeper = options.keeper ? createKeeper(player, seed) : null;
   return (s: State, cfg: Config): Action[] => {
     if (s.winner !== null || !alive(s, player)) return [];
@@ -38,44 +40,101 @@ export function createBot(player: Player, seed: number, options: BotOptions = {}
       if (walk) return walk;
     }
     if (s.tick % 90 !== 0) return [];
+    const actions: Action[] = [];
     // Mode changes and the move go in the same tick; actions apply in order.
     const as = (mode: SpiritMode, action: Action): Action[] =>
       s.spirits[player].mode === mode ? [action] : [{ type: 'spirit-mode', player, mode }, action];
     const foes = players(s).filter((q) => alive(s, q) && enemies(s, player, q));
     const army = Object.values(s.garrison[player]).reduce((a, b) => a + b, 0);
+    const cap = Object.keys(cfg.content.troops).reduce((sum, id) => sum + garrisonRoom(s, cfg, player, id), 0);
+    const attackAt = cap > 0 ? Math.min(cap, Math.max(4, Math.floor((cap * attackShare) / 100))) : 1;
     if (army >= attackAt && foes.length) {
-      attackAt = 4 + (random() % 6);
+      attackShare = 60 + (random() % 41);
       // The weakest castle; a tie is broken at random, so bots don't all pick on the same player.
       const weakest = foes.filter((q) => s.baseHealth[q] === Math.min(...foes.map((f) => s.baseHealth[f])));
       const target = weakest[random() % weakest.length];
-      return [{ type: 'launch', player, target }];
+      actions.push({ type: 'launch', player, target });
     }
-    // Mostly shooters, sometimes a spawner, from its spirit's kit.
+    // Build a modest defense of shooters, then invest in spawners so armies keep growing.
+    const kit = spiritDef(s, cfg, player).kit;
+    const shooters = kit.filter((id) => cfg.content.towers[id].kind === 'shooter');
+    const spawners = kit.filter((id) => cfg.content.towers[id].kind === 'spawner');
+    const shooterCount = s.towers.filter(
+      (t) => t.player === player && t.demolish === 0 && cfg.content.towers[t.id].kind === 'shooter',
+    ).length;
     if (want === null) {
-      const kit = spiritDef(s, cfg, player).kit;
-      const shooters = kit.filter((id) => cfg.content.towers[id].kind === 'shooter');
-      const spawners = kit.filter((id) => cfg.content.towers[id].kind === 'spawner');
-      const pool = (random() % 10 < 6 && shooters.length) || !spawners.length ? shooters : spawners;
+      const pickShooter = shooters.length > 0 && (!spawners.length || (shooterCount < maxShooters && random() % 10 < 7));
+      const pool = pickShooter ? shooters : spawners;
+      if (!pool.length) return actions;
       want = pool[random() % pool.length];
     }
-    if (s.gold[player] < cfg.content.towers[want].cost) return [];
-    // Cells on or beside the routes enemies take to our castle.
-    const goal = s.bases[player], cost = cellCosts(s, cfg), d = distances(s, goal, blockedCells(s, cfg), cost);
-    const path: number[] = [];
-    for (const q of foes) {
-      for (let c = nextStep(s, s.bases[q], goal, d, cost); c !== null && c !== goal; c = nextStep(s, c, goal, d, cost)) path.push(c);
+    if (s.gold[player] < cfg.content.towers[want].cost) return actions;
+    const def = cfg.content.towers[want];
+    const cell = pickBuildCell(s, cfg, player, want, foes, random);
+    if (cell === null) {
+      // If a shooter has no open spot covering an enemy route, switch to a spawner instead of stalling.
+      want = def.kind === 'shooter' && spawners.length ? spawners[random() % spawners.length] : null;
+      return actions;
     }
-    const options: Action[] = [];
-    for (let y = 0; y < s.height; y++) {
-      for (let x = 0; x < s.width; x++) {
-        const near = path.some((c) => Math.abs((c % s.width) - x) + Math.abs(Math.floor(c / s.width) - y) <= 1);
-        if (near && !checkBuild(s, cfg, player, want, x, y)) options.push({ type: 'build', player, tower: want, x, y });
+    const x = cell % s.width, y = Math.floor(cell / s.width);
+    const tower = want;
+    want = null;
+    actions.push(...as('cursor', { type: 'build', player, tower, x, y }));
+    return actions;
+  };
+}
+
+/** Pick a valid cell for `tower`: shooters near an enemy route, spawners anywhere on our land (preferring off-route). */
+function pickBuildCell(
+  s: State,
+  cfg: Config,
+  player: Player,
+  tower: string,
+  foes: Player[],
+  random: () => number,
+): number | null {
+  const goal = s.bases[player], blocked = blockedCells(s, cfg), cost = cellCosts(s, cfg), d = distances(s, goal, blocked, cost);
+  const path: number[] = [];
+  for (const q of foes) {
+    for (let c = nextStep(s, s.bases[q], goal, d, cost); c !== null && c !== goal; c = nextStep(s, c, goal, d, cost)) path.push(c);
+  }
+  const onPath = new Set(path);
+  const def = cfg.content.towers[tower];
+  const primary: number[] = [];
+  const fallback: number[] = [];
+
+  for (let y = 0; y < s.height; y++) {
+    for (let x = 0; x < s.width; x++) {
+      const cell = y * s.width + x;
+      if (blocked[cell] || !inTerritory(s, cfg.rules, player, cell)) continue;
+      if (def.kind === 'shooter') {
+        const adjacent = path.some((c) => Math.abs((c % s.width) - x) + Math.abs(Math.floor(c / s.width) - y) <= 1);
+        if (adjacent) primary.push(cell);
+        else {
+          const rangeSq = def.range * def.range;
+          const inRange = path.some((c) => {
+            const dx = ((c % s.width) - x) * 1000, dy = (Math.floor(c / s.width) - y) * 1000;
+            return dx * dx + dy * dy <= rangeSq;
+          });
+          if (inRange) fallback.push(cell);
+        }
+      } else {
+        if (!onPath.has(cell)) primary.push(cell);
+        else fallback.push(cell);
       }
     }
-    if (!options.length) return [];
-    want = null;
-    return as('cursor', options[random() % options.length]);
-  };
+  }
+
+  for (const pool of [primary, fallback]) {
+    while (pool.length) {
+      const i = random() % pool.length;
+      const cell = pool[i];
+      pool[i] = pool[pool.length - 1];
+      pool.pop();
+      if (!checkBuild(s, cfg, player, tower, cell % s.width, Math.floor(cell / s.width))) return cell;
+    }
+  }
+  return null;
 }
 
 /**
