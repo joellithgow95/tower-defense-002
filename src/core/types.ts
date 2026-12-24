@@ -113,7 +113,19 @@ export interface Content { troops: Record<string, TroopDef>; towers: Record<stri
 /** `spirits[p]` is player p's spirit id; left out, players alternate Wisp, Mire, Wisp, Mire. */
 /** The match-ending condition. Older configs and replays default to elimination. */
 export type Objective = { kind: 'elimination' };
-export interface Config { map: MapDef; rules: Rules; content: Content; teams: number[]; spirits?: string[]; objective?: Objective }
+/** Lightweight provenance for a match resolved from a non-default scenario pack. */
+export interface ScenarioRef { id: string; version: number }
+/** Presentation-only artwork overrides for a scenario pack; kept outside simulation Config and State. */
+export interface ScenarioThemeOverrides {
+  towers?: Record<string, string>;
+  troops?: Record<string, string>;
+  spirits?: Record<string, string>;
+}
+/** Validated parameters for registered deterministic scenario mechanics. */
+export interface ScenarioMechanics {
+  objective?: Objective;
+}
+export interface Config { map: MapDef; rules: Rules; content: Content; teams: number[]; spirits?: string[]; objective?: Objective; scenario?: ScenarioRef }
 
 export type Action =
   | { type: 'build'; player: Player; tower: string; x: number; y: number }

@@ -60,18 +60,18 @@ export const spawnerOverrideBounds = {
 } satisfies Bounds<Pick<TowerOverrides, 'cost' | 'spawnTicks' | 'garrison'>>;
 
 /** JSON object with only its own keys; arrays and unknown fields are errors. */
-function objectAt(value: unknown, where: string): Record<string, unknown> {
+export function objectAt(value: unknown, where: string): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value) || (Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null)) {
     throw new Error(`${where} must be an object.`);
   }
   return value as Record<string, unknown>;
 }
-function checkKeys(value: Record<string, unknown>, allowed: object, where: string) {
+export function checkKeys(value: Record<string, unknown>, allowed: object, where: string) {
   for (const key of Object.keys(value)) {
     if (!Object.hasOwn(allowed, key)) throw new Error(`${where}: unknown field or id "${key}".`);
   }
 }
-function numericOverrides<T extends Record<string, readonly [number, number]>>(value: unknown, bounds: T, where: string): Partial<Record<keyof T, number>> {
+export function numericOverrides<T extends Record<string, readonly [number, number]>>(value: unknown, bounds: T, where: string): Partial<Record<keyof T, number>> {
   const fields = objectAt(value, where);
   checkKeys(fields, bounds, where);
   const result: Partial<Record<keyof T, number>> = {};
@@ -87,25 +87,25 @@ function numericOverrides<T extends Record<string, readonly [number, number]>>(v
   return result;
 }
 
-function parseBalanceOverrides(value: unknown): BalanceOverrides {
+function parseBalanceOverrides(value: unknown, allowedContent: Content = content): BalanceOverrides {
   const fields = objectAt(value, 'overrides');
   checkKeys(fields, { rules: true, troops: true, towers: true }, 'overrides');
   const result: BalanceOverrides = {};
   if (Object.hasOwn(fields, 'rules')) result.rules = numericOverrides(fields.rules, ruleOverrideBounds, 'overrides.rules');
   if (Object.hasOwn(fields, 'troops')) {
     const troops = objectAt(fields.troops, 'overrides.troops');
-    checkKeys(troops, content.troops, 'overrides.troops');
+    checkKeys(troops, allowedContent.troops, 'overrides.troops');
     result.troops = {};
     // Keep content order, independent of the order keys were entered in the settings.
-    for (const id of Object.keys(content.troops)) {
+    for (const id of Object.keys(allowedContent.troops)) {
       if (Object.hasOwn(troops, id)) result.troops[id] = numericOverrides(troops[id], troopOverrideBounds, `overrides.troops.${id}`);
     }
   }
   if (Object.hasOwn(fields, 'towers')) {
     const towers = objectAt(fields.towers, 'overrides.towers');
-    checkKeys(towers, content.towers, 'overrides.towers');
+    checkKeys(towers, allowedContent.towers, 'overrides.towers');
     result.towers = {};
-    for (const [id, def] of Object.entries(content.towers)) {
+    for (const [id, def] of Object.entries(allowedContent.towers)) {
       if (!Object.hasOwn(towers, id)) continue;
       const where = `overrides.towers.${id}`;
       result.towers[id] = def.kind === 'shooter'
@@ -117,28 +117,43 @@ function parseBalanceOverrides(value: unknown): BalanceOverrides {
 }
 
 /** Validate settings received as JSON and copy their keys in a predictable order. */
-export function parseMatchSettings(value: unknown): MatchSettings {
+export function parseMatchSettings(value: unknown, allowedContent: Content = content): MatchSettings {
   const fields = objectAt(value, 'match settings');
   checkKeys(fields, { preset: true, overrides: true }, 'match settings');
   if (!Object.hasOwn(fields, 'preset') || typeof fields.preset !== 'string' || !Object.hasOwn(matchPresets, fields.preset)) {
     throw new Error(`Unknown match preset. Choose ${Object.keys(matchPresets).join(' or ')}.`);
   }
   const settings: MatchSettings = { preset: fields.preset as MatchPresetId };
-  if (Object.hasOwn(fields, 'overrides')) settings.overrides = parseBalanceOverrides(fields.overrides);
+  if (Object.hasOwn(fields, 'overrides')) settings.overrides = parseBalanceOverrides(fields.overrides, allowedContent);
   return settings;
 }
 
 function applyOverrides(config: Config, overrides: BalanceOverrides) {
   Object.assign(config.rules, overrides.rules);
-  for (const [id, fields] of Object.entries(overrides.troops ?? {})) Object.assign(config.content.troops[id], fields);
-  for (const [id, fields] of Object.entries(overrides.towers ?? {})) Object.assign(config.content.towers[id], fields);
+  for (const [id, fields] of Object.entries(overrides.troops ?? {})) {
+    if (Object.hasOwn(config.content.troops, id)) Object.assign(config.content.troops[id], fields);
+  }
+  for (const [id, fields] of Object.entries(overrides.towers ?? {})) {
+    if (Object.hasOwn(config.content.towers, id)) Object.assign(config.content.towers[id], fields);
+  }
+}
+
+/** Resolve a fresh Config from base rules and content, applying a preset and then individual overrides. */
+export function buildMatchConfig(
+  map: MapDef,
+  mode: Mode,
+  baseRules: Rules,
+  baseContent: Content,
+  settings: MatchSettings = defaultMatchSettings,
+): Config {
+  const selected = parseMatchSettings(settings, baseContent);
+  const config = structuredClone({ map, rules: baseRules, content: baseContent, teams: modes[mode].teams });
+  applyOverrides(config, parseBalanceOverrides(matchPresets[selected.preset].overrides, config.content));
+  if (selected.overrides) applyOverrides(config, selected.overrides);
+  return config;
 }
 
 /** Resolve a fresh Config: content defaults, then a preset, then individual overrides. */
 export function matchConfig(map: MapDef, mode: Mode, settings: MatchSettings = defaultMatchSettings): Config {
-  const selected = parseMatchSettings(settings);
-  const config = structuredClone({ map, rules: gameRules, content, teams: modes[mode].teams });
-  applyOverrides(config, parseBalanceOverrides(matchPresets[selected.preset].overrides));
-  if (selected.overrides) applyOverrides(config, selected.overrides);
-  return config;
+  return buildMatchConfig(map, mode, gameRules, content, settings);
 }

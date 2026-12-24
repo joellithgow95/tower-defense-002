@@ -1,0 +1,66 @@
+{
+  "version": 1,
+  "id": "stronghold-trial",
+  "name": "Stronghold Trial",
+  "description": "A fortified duel on Rocky Pass with deeper starting reserves, heavier archers, and a Watchtower that targets the strongest enemy.",
+  "maps": [
+    { "id": "rocky-pass", "modes": ["duel"] }
+  ],
+  "content": {
+    "troops": {
+      "use": ["soldier", "knight"]
+    },
+    "towers": {
+      "use": ["archer", "barracks", "knight_hall"],
+      "overrides": {
+        "archer": {
+          "cost": 25,
+          "damage": 3
+        }
+      },
+      "define": {
+        "stronghold_watchtower": {
+          "label": "Watchtower",
+          "kind": "shooter",
+          "cost": 35,
+          "range": 3000,
+          "fireTicks": 60,
+          "damage": 4,
+          "targeting": "strongest"
+        }
+      }
+    },
+    "spirits": {
+      "use": ["wisp", "mire"],
+      "overrides": {
+        "wisp": {
+          "kit": ["archer", "stronghold_watchtower", "barracks"]
+        },
+        "mire": {
+          "kit": ["archer", "stronghold_watchtower", "knight_hall"]
+        }
+      }
+    },
+    "terrain": {
+      "use": ["ground", "rock"]
+    },
+    "machines": {
+      "use": []
+    }
+  },
+  "rules": {
+    "startingGold": 80,
+    "baseHealth": 25
+  },
+  "mechanics": {
+    "objective": {
+      "kind": "elimination"
+    }
+  },
+  "theme": {
+    "towers": {
+      "archer": "square-watchtower",
+      "stronghold_watchtower": "round-watchtower"
+    }
+  }
+}

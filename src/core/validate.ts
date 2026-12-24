@@ -33,7 +33,7 @@ export function problems(config: Config): string[] {
     } else if (t.kind === 'spawner') {
       if ('targeting' in t) out.push(`${where}: only shooters can have "targeting". Remove it from this spawner.`);
       whole(where, t, ['cost', 'spawnTicks', 'garrison']);
-      if (!content.troops[t.troop]) out.push(`${where}: there is no troop called "${t.troop}" in content/troops.json.`);
+      if (!Object.hasOwn(content.troops, t.troop)) out.push(`${where}: there is no troop called "${t.troop}" in content/troops.json.`);
     } else out.push(`${where}: "kind" must be "shooter" or "spawner".`);
   }
   for (const [id, sp] of Object.entries(content.spirits)) {
@@ -43,7 +43,7 @@ export function problems(config: Config): string[] {
     whole(where, sp, ['walkSpeed', 'reach']);
     if (sp.walkSpeed >= 60000) out.push(`${where}: "walkSpeed" is too fast; keep it under 60000.`);
     if (!Array.isArray(sp.kit) || !sp.kit.length) out.push(`${where}: "kit" must list at least one tower it can build, e.g. ["archer"].`);
-    else for (const tower of sp.kit) if (!content.towers[tower]) out.push(`${where}: its kit lists "${tower}", but there is no tower called that in content/towers.json.`);
+    else for (const tower of sp.kit) if (!Object.hasOwn(content.towers, tower)) out.push(`${where}: its kit lists "${tower}", but there is no tower called that in content/towers.json.`);
     for (const k of ['troopSpeedPercent', 'troopHealthPercent'] as const) {
       const v = sp[k];
       if (v !== undefined && (!Number.isInteger(v) || v < 50 || v > 200)) out.push(`${where}: "${k}" must be a whole number from 50 to 200 (it is ${JSON.stringify(v)}). Leave it out for 100.`);
@@ -99,11 +99,11 @@ export function problems(config: Config): string[] {
   if (teams.length !== castles) out.push(`${where} has ${castles} castles, but this game mode has ${teams.length} players.`);
   const chosen = spiritIds(config);
   if (chosen.length !== teams.length) out.push(`This game mode has ${teams.length} players but ${chosen.length} spirits; give each player one.`);
-  for (const id of chosen) if (!content.spirits[id]) out.push(`There is no spirit called "${id}" in content/spirits.json.`);
+  for (const id of chosen) if (!Object.hasOwn(content.spirits, id)) out.push(`There is no spirit called "${id}" in content/spirits.json.`);
   if (new Set(teams).size < 2) out.push(`${where}: a game needs at least two teams.`);
   for (const t of map.startingTowers) {
     if (!(t.player >= 0 && t.player < castles)) out.push(`${where}: a starting ${t.id} belongs to player ${t.player}, who has no castle.`);
-    if (!content.towers[t.id]) out.push(`${where}: there is no tower called "${t.id}".`);
+    if (!Object.hasOwn(content.towers, t.id)) out.push(`${where}: there is no tower called "${t.id}".`);
     const ch = map.rows[t.y]?.[t.x];
     const kind = letters.get(ch ?? '');
     if (ch === undefined) out.push(`${where}: the starting ${t.id} at x ${t.x}, y ${t.y} is off the board.`);
@@ -151,7 +151,7 @@ function machineProblems(config: Config, letters: Map<string, string>): string[]
   const walkable = (ch: string | undefined) => ch !== undefined && (/[1-9]/.test(ch) || content.terrain[letters.get(ch) ?? '']?.troops === true);
   map.machines.forEach((m, i) => {
     const what = `${where}: machine ${i + 1}`;
-    if (!m || typeof m.kind !== 'string' || !content.machines[m.kind]) {
+    if (!m || typeof m.kind !== 'string' || !Object.hasOwn(content.machines, m.kind)) {
       out.push(`${what} is a ${JSON.stringify(m?.kind)}, but there is no machine called that in content/machines.json. The machines are ${Object.keys(content.machines).map((k) => `"${k}"`).join(', ')}.`);
       return;
     }
