@@ -94,6 +94,73 @@ export function problems(config: Config): string[] {
       whole('fire mechanic', config.fire, ['ignitionTick', 'ignitionIntervalTicks', 'telegraphTicks', 'spreadTicks', 'burnTickInterval', 'burnDamage']);
     }
   }
+  if (config.garrisons !== undefined) {
+    const g = config.garrisons;
+    if (!g || typeof g !== 'object' || Array.isArray(g)) {
+      out.push('garrisons mechanic: must be an object with spawn origin, deployment policy, and defender parameters.');
+    } else {
+      if (g.spawnOrigin !== 'castle' && g.spawnOrigin !== 'spawner') {
+        out.push(`garrisons mechanic: "spawnOrigin" must be "castle" or "spawner" (it is ${JSON.stringify(g.spawnOrigin)}).`);
+      }
+      if (g.deploymentPolicy !== 'manual' && g.deploymentPolicy !== 'auto') {
+        out.push(`garrisons mechanic: "deploymentPolicy" must be "manual" or "auto" (it is ${JSON.stringify(g.deploymentPolicy)}).`);
+      }
+      if (typeof g.localDefenders !== 'boolean') {
+        out.push(`garrisons mechanic: "localDefenders" must be true or false (it is ${JSON.stringify(g.localDefenders)}).`);
+      }
+      if (typeof g.consumeCapacityWhileDeployed !== 'boolean') {
+        out.push(`garrisons mechanic: "consumeCapacityWhileDeployed" must be true or false (it is ${JSON.stringify(g.consumeCapacityWhileDeployed)}).`);
+      }
+      const inRange = (k: keyof typeof g, min: number, max: number) => {
+        const v = g[k];
+        if (!Number.isInteger(v) || (v as number) < min || (v as number) > max) {
+          out.push(`garrisons mechanic: "${k}" must be a whole number from ${min} to ${max} (it is ${JSON.stringify(v)}).`);
+        }
+      };
+      inRange('localCapacity', 1, 20);
+      inRange('guardRadius', 500, 10_000);
+      if (g.rallyRadius !== undefined) inRange('rallyRadius', 500, 20_000);
+      inRange('meleeDamage', 1, 1_000);
+      inRange('meleeTicks', 1, 600);
+    }
+  }
+  if (config.embodiment !== undefined) {
+    const emb = config.embodiment;
+    if (!emb || typeof emb !== 'object' || Array.isArray(emb)) {
+      out.push('embodiment mechanic: must be an object with whole-number avatar parameters.');
+    } else {
+      const checkRange = (key: string, v: unknown, min: number, max: number) => {
+        if (!Number.isInteger(v) || (v as number) < min || (v as number) > max) {
+          out.push(`embodiment mechanic: "${key}" must be a whole number from ${min} to ${max} (it is ${JSON.stringify(v)}).`);
+        }
+      };
+      checkRange('maxHealth', emb.maxHealth, 1, 10_000);
+      checkRange('moveSpeedPercent', emb.moveSpeedPercent, 25, 200);
+      checkRange('attackDamage', emb.attackDamage, 1, 1_000);
+      checkRange('attackRange', emb.attackRange, 500, 10_000);
+      checkRange('attackCooldownTicks', emb.attackCooldownTicks, 1, 600);
+      checkRange('respawnTicks', emb.respawnTicks, 60, 36_000);
+      if (typeof emb.suspendedTargetable !== 'boolean') {
+        out.push(`embodiment mechanic: "suspendedTargetable" must be true or false (it is ${JSON.stringify(emb.suspendedTargetable)}).`);
+      }
+      if (emb.ability !== undefined) {
+        if (emb.ability !== 'ignite') {
+          out.push(`embodiment mechanic: "ability" must be "ignite" (it is ${JSON.stringify(emb.ability)}).`);
+        } else if (config.fire === undefined) {
+          out.push('embodiment mechanic: ability "ignite" requires the fire mechanic to be enabled.');
+        }
+        checkRange('abilityCooldownTicks', emb.abilityCooldownTicks, 1, 36_000);
+        checkRange('abilityRange', emb.abilityRange, 500, 10_000);
+      } else {
+        if (emb.abilityCooldownTicks !== undefined) {
+          out.push('embodiment mechanic: "abilityCooldownTicks" is only allowed when "ability" is set.');
+        }
+        if (emb.abilityRange !== undefined) {
+          out.push('embodiment mechanic: "abilityRange" is only allowed when "ability" is set.');
+        }
+      }
+    }
+  }
 
   const where = mapWhere(map);
   const width = map.rows[0]?.length ?? 0;

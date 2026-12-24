@@ -3,6 +3,8 @@ Existing rules remain in [design.md](../design.md).
 - [Experimental match settings](match-settings.md) — proposed
 - [Scenario packs](scenarios.md): composable game variants, shared content references, themes and online sync — proposed
 - [Woodland Siege](woodland-siege.md): exploratory scenario experiment with destructible wooden mazes, stone firebreaks and spreading fire — exploratory
+- [Local troop spawning and defensive garrisons](garrisons.md): exploratory scenario experiment (`garrison-outpost`) with spawner-origin deployment, on-map defenders, 1v1 melee and mobilization orders — exploratory
+- [Embodied avatar combat and spirit-view switching](embodiment.md): exploratory scenario experiment (`avatar-breach`) with third-person embodied avatar combat, suspended body switching, ignition breaching and garrison synergy — exploratory
 - [Campaign mission design](campaign-missions.md) — exploratory
 - [Spirits: walk and cursor modes](spirits.md) — exploratory
 - [Maps](maps.md): how maps work, how to add one, and terrain for Drowned Woods — exploratory

@@ -13,6 +13,9 @@ export const MAX_PLAYERS = 4;
 /** Distance units per cell. A speed in thousandths of a cell per second is then also units per tick. */
 export const CELL = 60_000;
 const UNITS_PER_THOUSANDTH = CELL / 1000;
+const CELL_SQ = CELL * CELL;
+const MELEE_CONTACT = CELL / 2;
+const MELEE_CONTACT_SQ = MELEE_CONTACT * MELEE_CONTACT;
 
 /** Every player number, in order. */
 export const players = (s: State): Player[] => s.bases.map((_, p) => p);
@@ -58,7 +61,23 @@ export function createMatch(cfg: Config): State {
   };
   // Every spirit starts standing on its castle, walking. Fixed key order, so fingerprints match.
   const ids = spirits ?? defaultSpirits(teams.length);
-  s.spirits = bases.map((cell, p): Spirit => ({ id: ids[p], mode: 'walk', x: (cell % width) * CELL, y: Math.floor(cell / width) * CELL, dx: 0, dy: 0, wispCell: cell, hold: null }));
+  s.spirits = bases.map((cell, p): Spirit => {
+    const x = (cell % width) * CELL, y = Math.floor(cell / width) * CELL;
+    const spirit: Spirit = { id: ids[p], mode: 'walk', x, y, dx: 0, dy: 0, wispCell: cell, hold: null };
+    // Keep Spirit keys identical to legacy state when the opt-in embodiment mechanic is inactive.
+    if (cfg.embodiment) {
+      spirit.avatar = {
+        hp: cfg.embodiment.maxHealth,
+        status: 'suspended',
+        x,
+        y,
+        respawnTimer: 0,
+        attackCooldown: 0,
+        abilityCooldown: 0,
+      };
+    }
+    return spirit;
+  });
   for (const t of map.startingTowers) addTower(s, cfg, t.id, t.player, t.y * width + t.x);
   return s;
 }
@@ -74,6 +93,168 @@ export function garrisonRoom(s: State, cfg: Config, player: Player, troop: strin
     if (t.player === player && t.demolish === 0 && def.kind === 'spawner' && def.troop === troop) room += def.garrison;
   }
   return room;
+}
+
+/**
+ * First deterministic legal walkable orthogonal neighbor of `spawnerCell` (not blocked, walkable terrain).
+ * When `toTarget` is provided, chooses the reachable exit with lowest route cost to the target castle
+ * (ties broken by lowest cell index); otherwise returns the first legal exit in N/E/S/W order.
+ * Returns null if every orthogonal neighbor is blocked or unreachable.
+ */
+export function spawnerExitCell(
+  s: State,
+  cfg: Config,
+  spawnerCell: number,
+  blocked: boolean[],
+  toTarget?: number[],
+): number | null {
+  const legal = neighbours(s, spawnerCell).filter((n) => !blocked[n] && terrainAt(s, cfg, n).troops);
+  if (!legal.length) return null;
+  if (!toTarget) return legal[0];
+  let best: number | null = null;
+  let bestCost = 0;
+  for (const n of legal) {
+    if (toTarget[n] < 0) continue;
+    const c = toTarget[n];
+    if (best === null || c < bestCost || (c === bestCost && n < best)) {
+      best = n;
+      bestCost = c;
+    }
+  }
+  return best;
+}
+
+/** Max persistent local defenders a spawner building may sustain when `cfg.garrisons?.localDefenders` is active. */
+export function spawnerLocalCap(cfg: Config, towerId: string): number {
+  const def = cfg.content.towers[towerId];
+  if (!cfg.garrisons?.localDefenders || def.kind !== 'spawner') return 0;
+  return Math.min(cfg.garrisons.localCapacity, def.garrison);
+}
+
+/** Active troops currently counting toward `towerUid`'s local defender capacity. */
+export function spawnerDefenderCount(s: State, cfg: Config, towerUid: number): number {
+  const consumeDeployed = cfg.garrisons?.consumeCapacityWhileDeployed ?? true;
+  let count = 0;
+  for (const t of s.troops) {
+    if (t.hp <= 0 || t.homeTowerUid !== towerUid) continue;
+    if (consumeDeployed || t.role === 'defend') count++;
+  }
+  return count;
+}
+
+/** Standing spawners owned by `player` that train `troop`, in ascending `uid` order. */
+function standingSpawnersFor(s: State, cfg: Config, player: Player, troop: string): Tower[] {
+  return s.towers
+    .filter((t) => {
+      const def = cfg.content.towers[t.id];
+      return t.player === player && t.demolish === 0 && def.kind === 'spawner' && def.troop === troop;
+    })
+    .sort((a, b) => a.uid - b.uid);
+}
+
+/** Pick a legal orthogonal station cell around `spawnerCell`, preferring the least-crowded exit (N/E/S/W tiebreak). */
+function pickDefenderStationCell(s: State, cfg: Config, spawnerCell: number, blocked: boolean[]): number | null {
+  const legal = neighbours(s, spawnerCell).filter((n) => !blocked[n] && terrainAt(s, cfg, n).troops);
+  if (!legal.length) return null;
+  let best = legal[0];
+  let bestCount = Number.MAX_SAFE_INTEGER;
+  for (const cell of legal) {
+    let stationed = 0;
+    for (const t of s.troops) {
+      if (t.hp > 0 && t.role === 'defend' && t.stationCell === cell) stationed++;
+    }
+    if (stationed < bestCount) {
+      best = cell;
+      bestCount = stationed;
+    }
+  }
+  return best;
+}
+
+/** Clear any mutual 1v1 melee engagement on `t` cleanly. */
+function disengageTroop(t: Troop, byUid: Map<number, Troop>, meleeTicks: number) {
+  if (t.engagedWith !== undefined && t.engagedWith !== null) {
+    const foe = byUid.get(t.engagedWith);
+    if (foe && foe.engagedWith === t.uid) {
+      foe.engagedWith = null;
+      foe.meleeTimer = meleeTicks;
+    }
+  }
+  t.engagedWith = null;
+  t.meleeTimer = meleeTicks;
+}
+
+/** Deterministic anchor position for garrison mobilization orders when no explicit (x, y) is given. */
+function garrisonAnchor(s: State, player: Player): { x: number; y: number; follow?: 'avatar' | 'spirit' } {
+  const sp = s.spirits[player];
+  if (sp.mode === 'embodied' && sp.avatar?.status === 'active') {
+    return { x: sp.avatar.x, y: sp.avatar.y, follow: 'avatar' };
+  }
+  if (sp.mode === 'walk') {
+    return { x: sp.x, y: sp.y, follow: 'spirit' };
+  }
+  return {
+    x: (sp.wispCell % s.width) * CELL,
+    y: Math.floor(sp.wispCell / s.width) * CELL,
+  };
+}
+
+/** Nearest walkable (!blocked) cell to distance-unit point (x, y); lowest cell index breaks ties. */
+function nearestWalkableCell(s: State, blocked: boolean[], x: number, y: number): number | null {
+  const direct = cellOf(s, x, y);
+  if (direct >= 0 && direct < blocked.length && !blocked[direct]) return direct;
+  let best: number | null = null;
+  let bestDist = 0;
+  for (let cell = 0; cell < blocked.length; cell++) {
+    if (blocked[cell]) continue;
+    const dx = (cell % s.width) * CELL - x;
+    const dy = Math.floor(cell / s.width) * CELL - y;
+    const dist = dx * dx + dy * dy;
+    if (best === null || dist < bestDist) {
+      best = cell;
+      bestDist = dist;
+    }
+  }
+  return best;
+}
+
+/**
+ * Mobilize standing or rallied local defenders belonging to `player` to march on `target`'s castle.
+ * Clears any active melee engagements cleanly and preserves `homeTowerUid` for replenishment accounting.
+ * Returns the number of mobilized troops.
+ */
+export function mobilizeDefenders(
+  s: State,
+  cfg: Config,
+  player: Player,
+  target: Player,
+  filter?: (t: Troop) => boolean,
+): number {
+  const gar = cfg.garrisons;
+  if (!gar?.localDefenders) return 0;
+  const byUid = new Map<number, Troop>();
+  for (const t of s.troops) byUid.set(t.uid, t);
+  const candidates = s.troops
+    .filter((t) => t.player === player && (t.role === 'defend' || t.role === 'rally') && t.hp > 0 && (!filter || filter(t)))
+    .sort((a, b) => a.uid - b.uid);
+  for (const t of candidates) {
+    disengageTroop(t, byUid, gar.meleeTicks);
+    t.role = 'march';
+    t.target = target;
+    delete t.rallyCell;
+    delete t.rallyFollow;
+  }
+  return candidates.length;
+}
+
+/** Orphan surviving defenders whose home spawner was sold or destroyed, keeping their `stationCell` as their last post. */
+function orphanDefenders(s: State, removedTowerUids: Set<number>) {
+  if (!removedTowerUids.size) return;
+  for (const t of s.troops) {
+    if (t.homeTowerUid !== undefined && removedTowerUids.has(t.homeTowerUid)) {
+      delete t.homeTowerUid;
+    }
+  }
 }
 
 function addTower(s: State, cfg: Config, id: string, player: Player, cell: number) {
@@ -179,8 +360,8 @@ export function checkBuild(s: State, cfg: Config, player: Player, id: string, x:
   const blocked = blockedCells(s, cfg);
   if (!terrainAt(s, cfg, cell).build) return 'cant-build-here';
   if (blocked[cell]) return 'occupied';
-  // Troops in the way back off (see moveTroops), unless one has just stepped out of its castle and has nowhere to go.
-  if (s.troops.some((t) => t.to === cell && blocked[t.from])) return 'occupied';
+  // Troops in the way back off (see moveTroops), unless one has just stepped out of its castle or holds station here.
+  if (s.troops.some((t) => t.to === cell && (blocked[t.from] || t.from === cell))) return 'occupied';
   if (s.gold[player] < def.cost) return 'no-gold';
 
   // Nobody may be walled in: every standing castle needs a route to every standing enemy castle,
@@ -279,6 +460,9 @@ function apply(s: State, cfg: Config, a: Action, events: GameEvent[]) {
   if (!(a.player in s.bases)) return refuse('knocked-out');
   const spirit = s.spirits[a.player];
   if (a.type === 'build') {
+    if (spirit.mode === 'embodied') {
+      return refuse(s.winner !== null ? 'game-over' : !alive(s, a.player) ? 'knocked-out' : 'needs-spirit');
+    }
     // A body at the wheel has its hands full.
     if (spirit.hold) return refuse('holding');
     const reason = checkBuild(s, cfg, a.player, a.tower, a.x, a.y);
@@ -295,7 +479,20 @@ function apply(s: State, cfg: Config, a: Action, events: GameEvent[]) {
   if (s.winner !== null) return refuse('game-over');
   if (!alive(s, a.player)) return refuse('knocked-out');
   if (a.type === 'spirit-mode') {
+    if (a.mode === 'embodied') {
+      if (!cfg.embodiment || !spirit.avatar) return refuse('not-available');
+      if (spirit.avatar.status === 'dead') return refuse('avatar-dead');
+      spirit.mode = 'embodied';
+      spirit.avatar.status = 'active';
+      spirit.dx = 0;
+      spirit.dy = 0;
+      spirit.hold = null;
+      return;
+    }
     if (a.mode !== 'walk' && a.mode !== 'cursor') return refuse('bad-move');
+    if (spirit.mode === 'embodied' && spirit.avatar && spirit.avatar.status === 'active') {
+      spirit.avatar.status = 'suspended';
+    }
     spirit.mode = a.mode;
     // The body rests while the wisp flies, so it doesn't drift off, and it lets go of any wheel.
     spirit.dx = 0;
@@ -305,7 +502,7 @@ function apply(s: State, cfg: Config, a: Action, events: GameEvent[]) {
   }
   if (a.type === 'spirit-move') {
     if (![-1, 0, 1].includes(a.x) || ![-1, 0, 1].includes(a.y)) return refuse('bad-move');
-    if (spirit.mode !== 'walk') return refuse('needs-walk');
+    if (spirit.mode !== 'walk' && spirit.mode !== 'embodied') return refuse('needs-walk');
     spirit.dx = a.x;
     spirit.dy = a.y;
     // Walking off lets go of the wheel; a stop doesn't.
@@ -325,21 +522,194 @@ function apply(s: State, cfg: Config, a: Action, events: GameEvent[]) {
     spirit.dy = 0;
     return;
   }
-  // Launching and selling work in either mode, from anywhere: the screen does them from the wisp's side.
+  if (a.type === 'avatar-attack') {
+    const emb = cfg.embodiment;
+    if (!emb || !spirit.avatar) return refuse('not-available');
+    if (spirit.avatar.status === 'dead') return refuse('avatar-dead');
+    if (spirit.mode !== 'embodied' || spirit.avatar.status !== 'active') return refuse('needs-embodied');
+    if (spirit.avatar.attackCooldown > 0) return refuse('on-cooldown');
+    const foe = avatarAttackTarget(s, cfg, a.player);
+    if (!foe) return refuse('no-target');
+    const pos = troopPosition(s, foe);
+    spirit.avatar.attackCooldown = emb.attackCooldownTicks;
+    events.push({ type: 'avatar-attack', player: a.player, target: foe.uid, x: pos.x, y: pos.y });
+    damageTroop(s, cfg, foe, emb.attackDamage, a.player, events);
+    s.troops = s.troops.filter((t) => t.hp > 0);
+    return;
+  }
+  if (a.type === 'avatar-ability') {
+    const emb = cfg.embodiment;
+    if (!emb || !spirit.avatar || !emb.ability) return refuse('not-available');
+    if (spirit.avatar.status === 'dead') return refuse('avatar-dead');
+    if (spirit.mode !== 'embodied' || spirit.avatar.status !== 'active') return refuse('needs-embodied');
+    if (spirit.avatar.abilityCooldown > 0) return refuse('on-cooldown');
+    if (emb.ability !== 'ignite' || !cfg.fire) return refuse('not-available');
+    const rangeSquared = ((emb.abilityRange ?? 0) * UNITS_PER_THOUSANDTH) ** 2;
+    let target: Tower | null = null;
+    if (a.x !== undefined || a.y !== undefined) {
+      if (!Number.isInteger(a.x) || !Number.isInteger(a.y) || a.x! < 0 || a.y! < 0 || a.x! >= s.width || a.y! >= s.height) {
+        return refuse('outside');
+      }
+      const cell = a.y! * s.width + a.x!;
+      const atCell = s.towers.find(
+        (t) => t.cell === cell && t.demolish === 0 && enemies(s, a.player, t.player) && isCombustible(cfg, t) && t.fire?.phase !== 'burning',
+      );
+      if (!atCell) return refuse('no-target');
+      const tx = (atCell.cell % s.width) * CELL, ty = Math.floor(atCell.cell / s.width) * CELL;
+      if ((tx - spirit.avatar.x) ** 2 + (ty - spirit.avatar.y) ** 2 > rangeSquared) return refuse('out-of-reach');
+      target = atCell;
+    } else {
+      target = avatarIgniteTarget(s, cfg, a.player);
+      if (!target) return refuse('no-target');
+    }
+    spirit.avatar.abilityCooldown = emb.abilityCooldownTicks ?? 1;
+    if (target.fire?.phase === 'telegraph') {
+      target.fire = { phase: 'burning', timer: 0, spreadTimer: cfg.fire.spreadTicks, burnTimer: cfg.fire.burnTickInterval };
+      events.push({ type: 'fire', kind: 'ignite', uid: target.uid, cell: target.cell });
+    } else {
+      target.fire = { phase: 'telegraph', timer: cfg.fire.telegraphTicks, spreadTimer: 0, burnTimer: 0 };
+      events.push({ type: 'fire', kind: 'telegraph', uid: target.uid, cell: target.cell });
+    }
+    events.push({ type: 'avatar-ability', player: a.player, ability: 'ignite', cell: target.cell });
+    return;
+  }
+  if (a.type === 'garrison-order') {
+    const gar = cfg.garrisons;
+    if (!gar?.localDefenders) return refuse('not-available');
+    const rallyRadiusUnits = (gar.rallyRadius ?? gar.guardRadius) * UNITS_PER_THOUSANDTH;
+    const rallyRadiusSq = rallyRadiusUnits * rallyRadiusUnits;
+    const byUid = new Map<number, Troop>();
+    for (const t of s.troops) byUid.set(t.uid, t);
+
+    if (a.order === 'rally') {
+      const blocked = blockedCells(s, cfg);
+      let ax: number, ay: number, destCell: number, follow: 'avatar' | 'spirit' | undefined;
+      if (a.x !== undefined || a.y !== undefined) {
+        if (!Number.isInteger(a.x) || !Number.isInteger(a.y) || a.x! < 0 || a.y! < 0 || a.x! >= s.width || a.y! >= s.height) {
+          return refuse('outside');
+        }
+        const cell = a.y! * s.width + a.x!;
+        if (blocked[cell]) return refuse('bad-move');
+        ax = a.x! * CELL;
+        ay = a.y! * CELL;
+        destCell = cell;
+        follow = undefined;
+      } else {
+        const anchor = garrisonAnchor(s, a.player);
+        ax = anchor.x;
+        ay = anchor.y;
+        follow = anchor.follow;
+        const nearest = nearestWalkableCell(s, blocked, ax, ay);
+        if (nearest === null) return refuse('bad-move');
+        destCell = nearest;
+      }
+      const recruited = s.troops
+        .filter((t) => {
+          if (t.player !== a.player || t.hp <= 0 || (t.role !== 'defend' && t.role !== 'rally')) return false;
+          const pos = troopPosition(s, t);
+          return (pos.x - ax) ** 2 + (pos.y - ay) ** 2 <= rallyRadiusSq;
+        })
+        .sort((u, v) => u.uid - v.uid);
+      if (!recruited.length) return refuse('no-target');
+      for (const t of recruited) {
+        disengageTroop(t, byUid, gar.meleeTicks);
+        t.role = 'rally';
+        t.rallyCell = destCell;
+        if (follow) t.rallyFollow = follow;
+        else delete t.rallyFollow;
+      }
+      events.push({ type: 'garrison-order', player: a.player, order: 'rally', count: recruited.length, cell: destCell });
+      return;
+    }
+
+    if (a.order === 'defend') {
+      const recalled = s.troops
+        .filter((t) => t.player === a.player && t.hp > 0 && (t.role === 'rally' || (t.role === 'march' && t.stationCell !== undefined)))
+        .sort((u, v) => u.uid - v.uid);
+      if (!recalled.length) return refuse('no-target');
+      for (const t of recalled) {
+        disengageTroop(t, byUid, gar.meleeTicks);
+        t.role = 'defend';
+        delete t.rallyCell;
+        delete t.rallyFollow;
+      }
+      events.push({ type: 'garrison-order', player: a.player, order: 'defend', count: recalled.length });
+      return;
+    }
+
+    if (a.order === 'assault') {
+      if (a.target === undefined || !(a.target in s.bases) || !alive(s, a.target) || !enemies(s, a.player, a.target)) {
+        return refuse('bad-target');
+      }
+      let selected = s.troops
+        .filter((t) => t.player === a.player && t.hp > 0 && t.role === 'rally')
+        .sort((u, v) => u.uid - v.uid);
+      if (!selected.length) {
+        let ax: number, ay: number;
+        if (a.x !== undefined || a.y !== undefined) {
+          if (!Number.isInteger(a.x) || !Number.isInteger(a.y) || a.x! < 0 || a.y! < 0 || a.x! >= s.width || a.y! >= s.height) {
+            return refuse('outside');
+          }
+          ax = a.x! * CELL;
+          ay = a.y! * CELL;
+        } else {
+          const anchor = garrisonAnchor(s, a.player);
+          ax = anchor.x;
+          ay = anchor.y;
+        }
+        selected = s.troops
+          .filter((t) => {
+            if (t.player !== a.player || t.hp <= 0 || t.role !== 'defend') return false;
+            const pos = troopPosition(s, t);
+            return (pos.x - ax) ** 2 + (pos.y - ay) ** 2 <= rallyRadiusSq;
+          })
+          .sort((u, v) => u.uid - v.uid);
+      }
+      if (!selected.length) return refuse('no-target');
+      for (const t of selected) {
+        disengageTroop(t, byUid, gar.meleeTicks);
+        t.role = 'march';
+        t.target = a.target;
+        delete t.rallyCell;
+        delete t.rallyFollow;
+      }
+      events.push({ type: 'garrison-order', player: a.player, order: 'assault', count: selected.length, target: a.target });
+      return;
+    }
+
+    return refuse('bad-move');
+  }
+  // Launching works in any mode; selling requires overhead spirit mode (walk or cursor).
   if (a.type === 'launch') {
     if (!(a.target in s.bases) || !alive(s, a.target) || !enemies(s, a.player, a.target)) return refuse('bad-target');
     const garrison = s.garrison[a.player];
+    const spawnerOrigin = cfg.garrisons?.spawnOrigin === 'spawner';
     let count = 0;
     // They leave in content/troops.json order.
     for (const id of Object.keys(garrison)) {
-      for (let i = 0; i < garrison[id]; i++) s.departures[a.player].push({ id, target: a.target });
-      count += garrison[id];
-      garrison[id] = 0;
+      const queued = garrison[id];
+      if (queued > 0) {
+        const spawners = spawnerOrigin ? standingSpawnersFor(s, cfg, a.player, id) : [];
+        for (let i = 0; i < queued; i++) {
+          if (spawners.length > 0) {
+            s.departures[a.player].push({ id, target: a.target, sourceTowerUid: spawners[i % spawners.length].uid });
+          } else {
+            s.departures[a.player].push({ id, target: a.target });
+          }
+        }
+        count += queued;
+        garrison[id] = 0;
+      }
+    }
+    // When local defenders are enabled and castle garrison is empty, launching mobilizes standing defenders.
+    if (!count && cfg.garrisons?.localDefenders) {
+      count += mobilizeDefenders(s, cfg, a.player, a.target);
     }
     if (!count) return refuse('empty-garrison');
-    if (s.departTimer[a.player] === 0) s.departTimer[a.player] = 1;
+    if (s.departures[a.player].length > 0 && s.departTimer[a.player] === 0) s.departTimer[a.player] = 1;
     events.push({ type: 'launched', player: a.player, target: a.target, count });
-  } else {
+  } else if (a.type === 'sell') {
+    if (spirit.mode === 'embodied') return refuse('needs-spirit');
     const tower = s.towers.find((t) => t.cell === a.y * s.width + a.x && t.player === a.player && t.demolish === 0);
     if (!tower) return refuse('nothing-to-sell');
     tower.demolish = cfg.rules.demolishTicks;
@@ -353,21 +723,359 @@ export const troopHealth = (s: State, cfg: Config, p: Player, id: string) =>
 const troopSpeed = (s: State, cfg: Config, p: Player, id: string) =>
   Math.floor((cfg.content.troops[id].speed * (spiritDef(s, cfg, p).troopSpeedPercent ?? 100)) / 100);
 
-/** Launched troops leave the castle in single file, one every `launchGapTicks`. */
-function marchOut(s: State, cfg: Config, toCastles: number[][], cost: number[]) {
+/** Create a marching troop; omits garrison-specific fields unless `cfg.garrisons?.localDefenders` is active. */
+function spawnMarchTroop(s: State, cfg: Config, player: Player, id: string, target: Player, from: number, to: number) {
+  const troop: Troop = {
+    uid: s.nextUid++,
+    id,
+    player,
+    target,
+    hp: troopHealth(s, cfg, player, id),
+    from,
+    to,
+    progress: 0,
+  };
+  if (cfg.garrisons?.localDefenders) {
+    troop.role = 'march';
+    troop.engagedWith = null;
+    troop.meleeTimer = cfg.garrisons.meleeTicks;
+  }
+  s.troops.push(troop);
+}
+
+/** Launched troops leave the castle (or their spawner when `spawnOrigin === 'spawner'`) in single file. */
+function marchOut(s: State, cfg: Config, blocked: boolean[], toCastles: number[][], cost: number[]) {
+  const spawnerOrigin = cfg.garrisons?.spawnOrigin === 'spawner';
   for (const p of players(s)) {
     const queue = s.departures[p];
     if (!queue.length || --s.departTimer[p] > 0) continue;
-    const home = s.bases[p];
-    // If their target fell while they waited, they go for the nearest enemy instead.
-    if (!alive(s, queue[0].target)) queue[0].target = nearestEnemy(s, p, home, toCastles, cost);
-    const { id, target } = queue[0];
-    const next = target < 0 ? null : nextStep(s, home, s.bases[target], toCastles[target], cost);
-    // Building never seals a castle in, so there is always a way out; wait a tick just in case.
-    if (next === null) { s.departTimer[p] = 1; continue; }
-    queue.shift();
-    s.troops.push({ uid: s.nextUid++, id, player: p, target, hp: troopHealth(s, cfg, p, id), from: home, to: next, progress: 0 });
-    s.departTimer[p] = queue.length ? cfg.rules.launchGapTicks : 0;
+
+    if (!spawnerOrigin) {
+      const home = s.bases[p];
+      // If their target fell while they waited (or auto-deploy queued target -1), pick the nearest enemy.
+      if (!alive(s, queue[0].target)) queue[0].target = nearestEnemy(s, p, home, toCastles, cost);
+      const { id, target } = queue[0];
+      const next = target < 0 ? null : nextStep(s, home, s.bases[target], toCastles[target], cost);
+      // Building never seals a castle in, so there is always a way out; wait a tick just in case.
+      if (next === null) { s.departTimer[p] = 1; continue; }
+      queue.shift();
+      spawnMarchTroop(s, cfg, p, id, target, home, next);
+      s.departTimer[p] = queue.length ? cfg.rules.launchGapTicks : 0;
+      continue;
+    }
+
+    // Spawner-origin deployment: pick a standing spawner (preferring sourceTowerUid, falling back across other
+    // standing spawners of the same troop, and to the castle only if no standing spawner for that troop exists).
+    let spawned = false;
+    for (let idx = 0; idx < queue.length; idx++) {
+      const dep = queue[idx];
+      const spawners = standingSpawnersFor(s, cfg, p, dep.id);
+      if (!spawners.length) {
+        const home = s.bases[p];
+        const target = alive(s, dep.target) ? dep.target : nearestEnemy(s, p, home, toCastles, cost);
+        const next = target < 0 ? null : nextStep(s, home, s.bases[target], toCastles[target], cost);
+        if (next === null) continue;
+        queue.splice(idx, 1);
+        spawnMarchTroop(s, cfg, p, dep.id, target, home, next);
+        spawned = true;
+        break;
+      }
+
+      const startIdx = dep.sourceTowerUid !== undefined
+        ? Math.max(0, spawners.findIndex((t) => t.uid === dep.sourceTowerUid))
+        : 0;
+      for (let offset = 0; offset < spawners.length; offset++) {
+        const spawner = spawners[(startIdx + offset) % spawners.length];
+        const target = alive(s, dep.target) ? dep.target : nearestEnemy(s, p, spawner.cell, toCastles, cost);
+        if (target < 0) continue;
+        const exit = spawnerExitCell(s, cfg, spawner.cell, blocked, toCastles[target]);
+        if (exit === null) continue;
+        const next = nextStep(s, exit, s.bases[target], toCastles[target], cost);
+        if (next === null) continue;
+        queue.splice(idx, 1);
+        spawnMarchTroop(s, cfg, p, dep.id, target, exit, next);
+        spawned = true;
+        break;
+      }
+      if (spawned) break;
+    }
+
+    if (spawned) {
+      s.departTimer[p] = queue.length ? cfg.rules.launchGapTicks : 0;
+    } else {
+      // Every standing spawner for queued troops has blocked exits; wait cleanly without dropping troops into walls.
+      s.departTimer[p] = 1;
+    }
+  }
+}
+
+/** Train persistent on-map defenders at each standing spawner when `cfg.garrisons?.localDefenders` is enabled. */
+function spawnLocalDefenders(
+  s: State,
+  cfg: Config,
+  blocked: boolean[],
+  toCastles: number[][],
+  cost: number[],
+  events: GameEvent[],
+) {
+  const gar = cfg.garrisons;
+  if (!gar?.localDefenders) return;
+
+  for (const tower of s.towers) {
+    if (tower.demolish > 0 || !alive(s, tower.player)) continue;
+    const def = cfg.content.towers[tower.id];
+    if (def.kind !== 'spawner') continue;
+    if (--tower.timer > 0) continue;
+
+    const cap = spawnerLocalCap(cfg, tower.id);
+    const current = spawnerDefenderCount(s, cfg, tower.uid);
+    if (current < cap) {
+      const stationCell = pickDefenderStationCell(s, cfg, tower.cell, blocked);
+      if (stationCell === null) {
+        // Blocked exit: keep training ready and retry cleanly once an orthogonal neighbor opens.
+        tower.timer = 1;
+        continue;
+      }
+      tower.timer = def.spawnTicks;
+      let target = nearestEnemy(s, tower.player, stationCell, toCastles, cost);
+      if (target < 0) target = players(s).find((q) => alive(s, q) && enemies(s, tower.player, q)) ?? tower.player;
+      s.troops.push({
+        uid: s.nextUid++,
+        id: def.troop,
+        player: tower.player,
+        target,
+        hp: troopHealth(s, cfg, tower.player, def.troop),
+        from: stationCell,
+        to: stationCell,
+        progress: 0,
+        homeTowerUid: tower.uid,
+        role: 'defend',
+        stationCell,
+        engagedWith: null,
+        meleeTimer: gar.meleeTicks,
+      });
+      events.push({ type: 'trained', player: tower.player, troop: def.troop });
+      continue;
+    }
+
+    tower.timer = def.spawnTicks;
+    if (gar.deploymentPolicy === 'auto') {
+      const hasFoe = players(s).some((q) => alive(s, q) && enemies(s, tower.player, q));
+      const queued = s.departures[tower.player].filter((d) => d.id === def.troop).length;
+      if (hasFoe && queued < garrisonRoom(s, cfg, tower.player, def.troop)) {
+        if (gar.spawnOrigin === 'spawner') {
+          s.departures[tower.player].push({ id: def.troop, target: -1, sourceTowerUid: tower.uid });
+        } else {
+          s.departures[tower.player].push({ id: def.troop, target: -1 });
+        }
+        if (s.departTimer[tower.player] === 0) s.departTimer[tower.player] = 1;
+        events.push({ type: 'trained', player: tower.player, troop: def.troop });
+      }
+    }
+  }
+}
+
+/** Integer squared distance check between two troops for melee contact (`<= CELL / 2`). */
+function inMeleeContact(s: State, a: Troop, b: Troop): boolean {
+  const pa = troopPosition(s, a), pb = troopPosition(s, b);
+  const dx = pa.x - pb.x, dy = pa.y - pb.y;
+  return dx * dx + dy * dy <= MELEE_CONTACT_SQ;
+}
+
+function guardAnchorCell(t: Troop, towerByUid: Map<number, Tower>): number {
+  const home = t.homeTowerUid !== undefined ? towerByUid.get(t.homeTowerUid) : undefined;
+  return home ? home.cell : (t.stationCell ?? t.from);
+}
+
+function withinCellRadius(s: State, cell: number, pos: { x: number; y: number }, radiusSq: number): boolean {
+  const cx = (cell % s.width) * CELL, cy = Math.floor(cell / s.width) * CELL;
+  const dx = pos.x - cx, dy = pos.y - cy;
+  return dx * dx + dy * dy <= radiusSq;
+}
+
+/** Update rally destinations for troops following an embodied avatar or a walking spirit. */
+function updateRallyDestinations(s: State, cfg: Config, blocked: boolean[]) {
+  if (!cfg.garrisons?.localDefenders) return;
+  for (const t of s.troops) {
+    if (t.hp <= 0 || t.role !== 'rally') continue;
+    if (t.rallyFollow === 'avatar') {
+      const sp = s.spirits[t.player];
+      if (!sp || !alive(s, t.player) || !sp.avatar || sp.avatar.status === 'dead') {
+        // Avatar died (or player fell): hold the last rallyCell cleanly rather than teleporting.
+        delete t.rallyFollow;
+      } else if (sp.avatar.status === 'active') {
+        const next = nearestWalkableCell(s, blocked, sp.avatar.x, sp.avatar.y);
+        if (next !== null) t.rallyCell = next;
+      }
+      // When avatar.status === 'suspended' (player returned briefly to spirit view), hold at the forward avatar position.
+    } else if (t.rallyFollow === 'spirit') {
+      const sp = s.spirits[t.player];
+      if (!sp || !alive(s, t.player)) {
+        delete t.rallyFollow;
+      } else if (sp.mode === 'walk') {
+        const next = nearestWalkableCell(s, blocked, sp.x, sp.y);
+        if (next !== null) t.rallyCell = next;
+      }
+    }
+    if (t.rallyCell === undefined || blocked[t.rallyCell]) {
+      const fallback = t.rallyCell !== undefined
+        ? nearestWalkableCell(s, blocked, (t.rallyCell % s.width) * CELL, Math.floor(t.rallyCell / s.width) * CELL)
+        : null;
+      t.rallyCell = fallback ?? (!blocked[t.from] ? t.from : !blocked[t.to] ? t.to : t.from);
+    }
+  }
+}
+
+/** Clean up stale/out-of-range engagements and deterministically pair defenders & rallied troops 1-on-1 with nearby hostiles. */
+function updateEngagements(s: State, cfg: Config) {
+  const gar = cfg.garrisons;
+  if (!gar?.localDefenders) return;
+
+  const guardRadiusUnits = gar.guardRadius * UNITS_PER_THOUSANDTH;
+  const guardRadiusSq = guardRadiusUnits * guardRadiusUnits;
+  const byUid = new Map<number, Troop>();
+  for (const t of s.troops) byUid.set(t.uid, t);
+  const towerByUid = new Map<number, Tower>();
+  for (const tw of s.towers) towerByUid.set(tw.uid, tw);
+
+  const isInterceptor = (t: Troop) => t.role === 'defend' || t.role === 'rally';
+  const inEngageRange = (t: Troop, foe: Troop): boolean => {
+    const fp = troopPosition(s, foe);
+    if (t.role === 'defend') {
+      return withinCellRadius(s, guardAnchorCell(t, towerByUid), fp, guardRadiusSq);
+    }
+    if (t.role === 'rally') {
+      const tp = troopPosition(s, t);
+      if ((fp.x - tp.x) ** 2 + (fp.y - tp.y) ** 2 <= CELL_SQ) return true;
+      return t.rallyCell !== undefined && withinCellRadius(s, t.rallyCell, fp, guardRadiusSq);
+    }
+    return false;
+  };
+
+  const clearEngagement = (t: Troop) => {
+    t.engagedWith = null;
+    t.meleeTimer = gar.meleeTicks;
+  };
+
+  // 1a. Clean up stale, allied, or out-of-range engagements.
+  for (const t of s.troops) {
+    if (t.engagedWith === undefined || t.engagedWith === null) continue;
+    const foe = byUid.get(t.engagedWith);
+    if (!foe || foe.hp <= 0 || !enemies(s, t.player, foe.player)) {
+      clearEngagement(t);
+      continue;
+    }
+    if (isInterceptor(t) && !inEngageRange(t, foe)) {
+      clearEngagement(t);
+      if (foe.engagedWith === t.uid) clearEngagement(foe);
+    }
+  }
+
+  // 1b. Non-interceptors stay engaged only while their partner is still engaged with them.
+  for (const t of s.troops) {
+    if (isInterceptor(t) || t.engagedWith === undefined || t.engagedWith === null) continue;
+    const foe = byUid.get(t.engagedWith);
+    if (!foe || foe.hp <= 0 || !enemies(s, t.player, foe.player) || foe.engagedWith !== t.uid) {
+      clearEngagement(t);
+    }
+  }
+
+  // 2. Deterministic pairing in ascending defender/rally uid order.
+  const interceptors = s.troops
+    .filter((t) => isInterceptor(t) && t.hp > 0)
+    .sort((a, b) => a.uid - b.uid);
+
+  // If an interceptor is still engaged with a hostile whose previous partner just fell, re-link the hostile to it.
+  for (const d of interceptors) {
+    if (d.engagedWith === undefined || d.engagedWith === null) continue;
+    const foe = byUid.get(d.engagedWith);
+    if (foe && foe.hp > 0 && (foe.engagedWith === undefined || foe.engagedWith === null)) {
+      foe.engagedWith = d.uid;
+      if (foe.meleeTimer === undefined) foe.meleeTimer = gar.meleeTicks;
+    }
+  }
+
+  // Pair unengaged interceptors with hostiles in range: prefer unengaged hostiles, nearest, lowest foe uid.
+  for (const d of interceptors) {
+    if (d.engagedWith !== undefined && d.engagedWith !== null) continue;
+    const dp = troopPosition(s, d);
+    let best: Troop | null = null;
+    let bestUnengaged = false;
+    let bestDist = 0;
+
+    for (const foe of s.troops) {
+      if (foe.hp <= 0 || !enemies(s, d.player, foe.player)) continue;
+      if (!inEngageRange(d, foe)) continue;
+      const fp = troopPosition(s, foe);
+      const unengaged = foe.engagedWith === undefined || foe.engagedWith === null;
+      const dist = (fp.x - dp.x) ** 2 + (fp.y - dp.y) ** 2;
+      const better =
+        best === null ||
+        (unengaged !== bestUnengaged ? unengaged : dist !== bestDist ? dist < bestDist : foe.uid < best.uid);
+      if (better) {
+        best = foe;
+        bestUnengaged = unengaged;
+        bestDist = dist;
+      }
+    }
+
+    if (best) {
+      d.engagedWith = best.uid;
+      d.meleeTimer = gar.meleeTicks;
+      if (best.engagedWith === undefined || best.engagedWith === null) {
+        best.engagedWith = d.uid;
+        best.meleeTimer = gar.meleeTicks;
+      }
+    }
+  }
+}
+
+/** Resolve deterministic 1v1 melee strikes for engaged troops in melee contact; simultaneous kills are order-independent. */
+function resolveMelee(s: State, cfg: Config, events: GameEvent[]) {
+  const gar = cfg.garrisons;
+  if (!gar?.localDefenders) return;
+
+  const byUid = new Map<number, Troop>();
+  for (const t of s.troops) byUid.set(t.uid, t);
+
+  const ordered = [...s.troops].sort((a, b) => a.uid - b.uid);
+  const strikes: { attacker: Troop; target: Troop }[] = [];
+
+  for (const t of ordered) {
+    if (t.hp <= 0 || t.engagedWith === undefined || t.engagedWith === null) continue;
+    const foe = byUid.get(t.engagedWith);
+    if (!foe || foe.hp <= 0 || !enemies(s, t.player, foe.player)) continue;
+    if (!inMeleeContact(s, t, foe)) continue;
+    const nextTimer = (t.meleeTimer ?? gar.meleeTicks) - 1;
+    if (nextTimer > 0) {
+      t.meleeTimer = nextTimer;
+      continue;
+    }
+    t.meleeTimer = gar.meleeTicks;
+    strikes.push({ attacker: t, target: foe });
+  }
+
+  if (!strikes.length) return;
+
+  const killed = new Map<number, Player>();
+  for (const { attacker, target } of strikes) {
+    const pos = troopPosition(s, target);
+    events.push({ type: 'melee', attacker: attacker.uid, target: target.uid, x: pos.x, y: pos.y });
+    const wasAlive = target.hp > 0;
+    target.hp -= gar.meleeDamage;
+    if (wasAlive && target.hp <= 0) killed.set(target.uid, attacker.player);
+  }
+
+  if (killed.size > 0) {
+    const victimUids = [...killed.keys()].sort((a, b) => a - b);
+    for (const uid of victimUids) {
+      const victim = byUid.get(uid)!;
+      const killer = killed.get(uid)!;
+      s.gold[killer] += cfg.content.troops[victim.id].bounty;
+      const p = troopPosition(s, victim);
+      events.push({ type: 'death', x: p.x, y: p.y, player: victim.player });
+    }
+    s.troops = s.troops.filter((t) => t.hp > 0);
   }
 }
 
@@ -380,11 +1088,138 @@ export function troopPosition(s: State, t: Troop): { x: number; y: number } {
   };
 }
 
+function moveDefender(
+  s: State,
+  cfg: Config,
+  t: Troop,
+  dest: number,
+  blocked: boolean[],
+  cost: number[],
+  percent: (cell: number) => number,
+  distCache: Map<number, number[]>,
+) {
+  const distTo = (goal: number) => {
+    let d = distCache.get(goal);
+    if (!d) {
+      d = distances(s, goal, blocked, cost);
+      distCache.set(goal, d);
+    }
+    return d;
+  };
+  const stepToward = (from: number, goal: number) => {
+    const next = nextStep(s, from, goal, distTo(goal), cost);
+    return next !== null && !blocked[next] ? next : null;
+  };
+
+  if (t.from === t.to) {
+    if (t.from === dest) {
+      t.progress = 0;
+      return;
+    }
+    const next = stepToward(t.from, dest);
+    if (next === null) {
+      t.progress = 0;
+      return;
+    }
+    t.to = next;
+    t.progress = 0;
+  } else {
+    if (blocked[t.to] && !blocked[t.from]) {
+      [t.from, t.to] = [t.to, t.from];
+      t.progress = CELL - t.progress;
+    } else if (!blocked[t.from]) {
+      const d = distTo(dest);
+      if (t.from === dest || (d[t.from] >= 0 && d[t.to] >= 0 && d[t.from] < d[t.to])) {
+        if (t.progress === 0) {
+          if (t.from === dest) {
+            t.to = t.from;
+            return;
+          }
+          const next = stepToward(t.from, dest);
+          if (next !== null) t.to = next;
+        } else {
+          [t.from, t.to] = [t.to, t.from];
+          t.progress = CELL - t.progress;
+        }
+      }
+    }
+  }
+
+  t.progress += Math.floor((troopSpeed(s, cfg, t.player, t.id) * percent(t.progress < CELL / 2 ? t.from : t.to)) / 100);
+  while (t.progress >= CELL) {
+    t.from = t.to;
+    t.progress -= CELL;
+    if (t.from === dest) {
+      t.to = t.from;
+      t.progress = 0;
+      break;
+    }
+    const next = stepToward(t.from, dest);
+    if (next === null) {
+      t.to = t.from;
+      t.progress = 0;
+      break;
+    }
+    t.to = next;
+  }
+}
+
 function moveTroops(s: State, cfg: Config, blocked: boolean[], toCastles: number[][], cost: number[], events: GameEvent[]) {
   const arrived = new Set<number>();
   const kinds = terrainIds(cfg).map((id) => cfg.content.terrain[id].speedPercent ?? 100);
   const percent = (cell: number) => kinds[s.terrain[cell]];
+
+  const localDefenders = !!cfg.garrisons?.localDefenders;
+  const troopByUid = localDefenders ? new Map<number, Troop>(s.troops.map((t) => [t.uid, t])) : null;
+  const towerByUid = localDefenders ? new Map<number, Tower>(s.towers.map((tw) => [tw.uid, tw])) : null;
+  const distCache = localDefenders ? new Map<number, number[]>() : null;
+  const lockedInMelee = new Set<number>();
+
+  if (localDefenders && troopByUid) {
+    for (const t of s.troops) {
+      if (t.engagedWith === undefined || t.engagedWith === null) continue;
+      const foe = troopByUid.get(t.engagedWith);
+      if (foe && foe.hp > 0 && enemies(s, t.player, foe.player) && inMeleeContact(s, t, foe)) {
+        lockedInMelee.add(t.uid);
+        if (foe.engagedWith === t.uid) lockedInMelee.add(foe.uid);
+      }
+    }
+  }
+
   for (const t of s.troops) {
+    if (localDefenders && lockedInMelee.has(t.uid)) continue;
+
+    if (localDefenders && (t.role === 'defend' || t.role === 'rally')) {
+      let dest: number | undefined;
+      if (t.engagedWith !== undefined && t.engagedWith !== null) {
+        const foe = troopByUid!.get(t.engagedWith);
+        if (foe && foe.hp > 0) {
+          const primary = foe.progress >= CELL / 2 ? foe.to : foe.from;
+          dest = !blocked[primary] ? primary : !blocked[foe.to] ? foe.to : !blocked[foe.from] ? foe.from : primary;
+        }
+      }
+      if (dest === undefined) {
+        if (t.role === 'rally') {
+          if (t.rallyCell === undefined || blocked[t.rallyCell]) {
+            const fallback = t.rallyCell !== undefined
+              ? nearestWalkableCell(s, blocked, (t.rallyCell % s.width) * CELL, Math.floor(t.rallyCell / s.width) * CELL)
+              : null;
+            t.rallyCell = fallback ?? (!blocked[t.from] ? t.from : !blocked[t.to] ? t.to : t.from);
+          }
+          dest = t.rallyCell;
+        } else {
+          if (t.stationCell === undefined || blocked[t.stationCell]) {
+            const home = t.homeTowerUid !== undefined ? towerByUid!.get(t.homeTowerUid) : undefined;
+            const nextStation = home ? pickDefenderStationCell(s, cfg, home.cell, blocked) : null;
+            t.stationCell = nextStation ?? (!blocked[t.from] ? t.from : !blocked[t.to] ? t.to : t.from);
+          }
+          dest = t.stationCell;
+        }
+      }
+      moveDefender(s, cfg, t, dest, blocked, cost, percent, distCache!);
+      continue;
+    }
+
     // Their target fell: march on the nearest enemy still standing.
     if (!alive(s, t.target)) {
       const target = nearestEnemy(s, t.player, t.to, toCastles, cost);
@@ -392,6 +1227,13 @@ function moveTroops(s: State, cfg: Config, blocked: boolean[], toCastles: number
       t.target = target;
     }
     const goal = s.bases[t.target];
+    // Mobilized defenders start stationary (`from === to`); pick their first route step immediately.
+    if (t.from === t.to) {
+      const next = nextStep(s, t.from, goal, toCastles[t.target], cost);
+      if (next === null) continue;
+      t.to = next;
+      t.progress = 0;
+    }
     // A wall appeared ahead: turn round on the spot.
     if (t.to !== goal && blocked[t.to] && !blocked[t.from]) {
       [t.from, t.to] = [t.to, t.from];
@@ -432,6 +1274,120 @@ function selectTroopTarget(s: State, tower: Tower, range: number, targeting: Tar
   return target;
 }
 
+/** Whether `player`'s avatar can currently be targeted by hostile towers. */
+export function isAvatarTargetable(s: State, cfg: Config, player: Player): boolean {
+  const emb = cfg.embodiment;
+  const avatar = s.spirits[player]?.avatar;
+  if (!emb || !avatar || !alive(s, player)) return false;
+  return avatar.status === 'active' || (avatar.status === 'suspended' && emb.suspendedTargetable);
+}
+
+/** Nearest standing hostile troop within `player`'s embodied avatar `attackRange`, breaking ties by lowest troop uid. */
+export function avatarAttackTarget(s: State, cfg: Config, player: Player): Troop | null {
+  const emb = cfg.embodiment;
+  const avatar = s.spirits[player]?.avatar;
+  if (!emb || !avatar || avatar.status === 'dead') return null;
+  const rangeSquared = (emb.attackRange * UNITS_PER_THOUSANDTH) ** 2;
+  let target: Troop | null = null, bestDistance = rangeSquared + 1;
+  for (const t of s.troops) {
+    if (!enemies(s, t.player, player) || t.hp <= 0) continue;
+    const p = troopPosition(s, t);
+    const distance = (p.x - avatar.x) ** 2 + (p.y - avatar.y) ** 2;
+    if (distance > rangeSquared) continue;
+    if (distance < bestDistance || (distance === bestDistance && target !== null && t.uid < target.uid)) {
+      target = t;
+      bestDistance = distance;
+    }
+  }
+  return target;
+}
+
+/** Nearest standing non-burning enemy combustible wood tower within `player`'s embodied avatar `abilityRange`, lowest uid on tie. */
+export function avatarIgniteTarget(s: State, cfg: Config, player: Player): Tower | null {
+  const emb = cfg.embodiment;
+  const avatar = s.spirits[player]?.avatar;
+  if (!emb || !avatar || avatar.status === 'dead' || emb.ability !== 'ignite' || !cfg.fire) return null;
+  const rangeSquared = ((emb.abilityRange ?? 0) * UNITS_PER_THOUSANDTH) ** 2;
+  let target: Tower | null = null, bestDistance = rangeSquared + 1;
+  for (const t of s.towers) {
+    if (t.demolish > 0 || !enemies(s, player, t.player) || !isCombustible(cfg, t) || t.fire?.phase === 'burning') continue;
+    const tx = (t.cell % s.width) * CELL, ty = Math.floor(t.cell / s.width) * CELL;
+    const distance = (tx - avatar.x) ** 2 + (ty - avatar.y) ** 2;
+    if (distance > rangeSquared) continue;
+    if (distance < bestDistance || (distance === bestDistance && target !== null && t.uid < target.uid)) {
+      target = t;
+      bestDistance = distance;
+    }
+  }
+  return target;
+}
+
+/** Pick an enemy avatar in range when no enemy troop is in range. Ties break by lowest player index. */
+function selectAvatarTarget(s: State, cfg: Config, tower: Tower, range: number, targeting: TargetingStrategy = 'nearest'): Player | null {
+  if (!cfg.embodiment) return null;
+  const tx = (tower.cell % s.width) * CELL, ty = Math.floor(tower.cell / s.width) * CELL;
+  const rangeSquared = (range * UNITS_PER_THOUSANDTH) ** 2;
+  let target: Player | null = null, bestDistance = rangeSquared + 1, bestHp = -1;
+  for (const p of players(s)) {
+    if (!enemies(s, p, tower.player) || !isAvatarTargetable(s, cfg, p)) continue;
+    const avatar = s.spirits[p].avatar!;
+    const distance = (avatar.x - tx) ** 2 + (avatar.y - ty) ** 2;
+    if (distance > rangeSquared) continue;
+    const better = targeting === 'strongest' ? target === null || avatar.hp > bestHp : distance < bestDistance;
+    if (better) { target = p; bestDistance = distance; bestHp = avatar.hp; }
+  }
+  return target;
+}
+
+/** Apply damage at once to an embodied or suspended avatar; death returns the player to spirit mode and starts respawn. */
+function damageAvatar(s: State, cfg: Config, target: Player, damage: number, events: GameEvent[]) {
+  const emb = cfg.embodiment;
+  const sp = s.spirits[target];
+  const avatar = sp?.avatar;
+  if (!emb || !avatar || avatar.status === 'dead') return;
+  avatar.hp -= damage;
+  if (avatar.hp > 0) return;
+  avatar.hp = 0;
+  avatar.status = 'dead';
+  avatar.respawnTimer = emb.respawnTicks;
+  if (sp.mode === 'embodied') {
+    sp.mode = 'walk';
+    sp.dx = 0;
+    sp.dy = 0;
+    sp.hold = null;
+  }
+  if (cfg.garrisons?.localDefenders) {
+    for (const t of s.troops) {
+      if (t.player === target && t.role === 'rally' && t.rallyFollow === 'avatar') {
+        delete t.rallyFollow;
+      }
+    }
+  }
+  events.push({ type: 'avatar-death', player: target, x: avatar.x, y: avatar.y });
+}
+
+/** Advance avatar cooldowns and respawn timers for scenarios that opt into `cfg.embodiment`. */
+function runAvatars(s: State, cfg: Config, events: GameEvent[]) {
+  const emb = cfg.embodiment;
+  if (!emb) return;
+  for (const p of players(s)) {
+    const avatar = s.spirits[p]?.avatar;
+    if (!avatar) continue;
+    if (avatar.attackCooldown > 0) avatar.attackCooldown--;
+    if (avatar.abilityCooldown > 0) avatar.abilityCooldown--;
+    if (avatar.status !== 'dead' || !alive(s, p)) continue;
+    if (--avatar.respawnTimer <= 0) {
+      const base = s.bases[p];
+      avatar.hp = emb.maxHealth;
+      avatar.status = 'suspended';
+      avatar.x = (base % s.width) * CELL;
+      avatar.y = Math.floor(base / s.width) * CELL;
+      avatar.respawnTimer = 0;
+      events.push({ type: 'avatar-respawn', player: p, x: avatar.x, y: avatar.y });
+    }
+  }
+}
+
 /** Apply damage at once. A death pays its attacker once; step removes dead troops after the tower acts. */
 function damageTroop(s: State, cfg: Config, target: Troop, damage: number, attacker: Player, events: GameEvent[]) {
   if (target.hp <= 0) return;
@@ -444,22 +1400,48 @@ function damageTroop(s: State, cfg: Config, target: Troop, damage: number, attac
 
 function runTower(s: State, cfg: Config, tower: Tower, events: GameEvent[]) {
   const def = cfg.content.towers[tower.id];
+  // Local defender spawners run in `spawnLocalDefenders` after board routes and blocked cells are current.
+  if (def.kind === 'spawner' && cfg.garrisons?.localDefenders) return;
   if (--tower.timer > 0) return;
   if (def.kind === 'spawner') {
-    // Train one troop into the castle's garrison. A full garrison waits a whole cycle before trying again.
     tower.timer = def.spawnTicks;
+    if (cfg.garrisons?.deploymentPolicy === 'auto') {
+      const hasFoe = players(s).some((q) => alive(s, q) && enemies(s, tower.player, q));
+      const queued = s.departures[tower.player].filter((d) => d.id === def.troop).length;
+      if (!hasFoe || queued >= garrisonRoom(s, cfg, tower.player, def.troop)) return;
+      if (cfg.garrisons.spawnOrigin === 'spawner') {
+        s.departures[tower.player].push({ id: def.troop, target: -1, sourceTowerUid: tower.uid });
+      } else {
+        s.departures[tower.player].push({ id: def.troop, target: -1 });
+      }
+      if (s.departTimer[tower.player] === 0) s.departTimer[tower.player] = 1;
+      events.push({ type: 'trained', player: tower.player, troop: def.troop });
+      return;
+    }
+    // Train one troop into the castle's garrison. A full garrison waits a whole cycle before trying again.
     if (s.garrison[tower.player][def.troop] >= garrisonRoom(s, cfg, tower.player, def.troop)) return;
     s.garrison[tower.player][def.troop]++;
     events.push({ type: 'trained', player: tower.player, troop: def.troop });
     return;
   }
   const target = selectTroopTarget(s, tower, def.range, def.targeting);
-  if (!target) { tower.timer = 1; return; }
-  tower.timer = def.fireTicks;
-  // Hits land at once; the arrow you see is only for show.
-  const p = troopPosition(s, target);
-  events.push({ type: 'shot', from: tower.cell, target: target.uid, x: p.x, y: p.y });
-  damageTroop(s, cfg, target, def.damage, tower.player, events);
+  if (target) {
+    tower.timer = def.fireTicks;
+    // Hits land at once; the arrow you see is only for show.
+    const p = troopPosition(s, target);
+    events.push({ type: 'shot', from: tower.cell, target: target.uid, x: p.x, y: p.y });
+    damageTroop(s, cfg, target, def.damage, tower.player, events);
+    return;
+  }
+  const avatarTarget = selectAvatarTarget(s, cfg, tower, def.range, def.targeting);
+  if (avatarTarget !== null) {
+    tower.timer = def.fireTicks;
+    const avatar = s.spirits[avatarTarget].avatar!;
+    events.push({ type: 'shot', from: tower.cell, target: -1, x: avatar.x, y: avatar.y, avatar: avatarTarget });
+    damageAvatar(s, cfg, avatarTarget, def.damage, events);
+    return;
+  }
+  tower.timer = 1;
 }
 
 /** The cell a point (in distance units) is in. Cell centres are whole multiples of CELL. */
@@ -478,24 +1460,34 @@ export function walkable(s: State, cfg: Config, player: Player, cell: number): b
   return !tower || !enemies(s, player, tower.player);
 }
 
-/** Walking spirits move by their held direction, one axis at a time, so they slide along a wall. */
-function moveSpirits(s: State, cfg: Config) {
+/** Move a walking spirit or active embodied avatar by its held direction, one axis at a time, so it slides along walls. */
+function moveBody(s: State, cfg: Config, p: Player, pos: { x: number; y: number }, dx: number, dy: number, speedPercent: number) {
   const maxX = (s.width - 1) * CELL, maxY = (s.height - 1) * CELL;
+  // A body caught inside something (an enemy built on it) may always walk out.
+  const here = cellOf(s, pos.x, pos.y);
+  // It walks at the speed of the terrain it stands in.
+  let speed = Math.floor((spiritDef(s, cfg, p).walkSpeed * (terrainAt(s, cfg, here).speedPercent ?? 100)) / 100);
+  if (speedPercent !== 100) speed = Math.floor((speed * speedPercent) / 100);
+  // No square roots in the core: 707/1000 is close enough to one over root two for a diagonal.
+  if (dx && dy) speed = Math.floor((speed * 707) / 1000);
+  const x = Math.min(maxX, Math.max(0, pos.x + dx * speed));
+  const toX = cellOf(s, x, pos.y);
+  if (toX === here || walkable(s, cfg, p, toX)) pos.x = x;
+  const y = Math.min(maxY, Math.max(0, pos.y + dy * speed));
+  const from = cellOf(s, pos.x, pos.y), toY = cellOf(s, pos.x, y);
+  if (toY === from || walkable(s, cfg, p, toY)) pos.y = y;
+}
+
+/** Walking spirits and active embodied avatars move by their held direction, keeping spirit and avatar positions separate. */
+function moveSpirits(s: State, cfg: Config) {
   for (const p of players(s)) {
     const sp = s.spirits[p];
-    if (sp.mode !== 'walk' || (!sp.dx && !sp.dy)) continue;
-    // A body caught inside something (an enemy built on it) may always walk out.
-    const here = cellOf(s, sp.x, sp.y);
-    // It walks at the speed of the terrain it stands in.
-    let speed = Math.floor((spiritDef(s, cfg, p).walkSpeed * (terrainAt(s, cfg, here).speedPercent ?? 100)) / 100);
-    // No square roots in the core: 707/1000 is close enough to one over root two for a diagonal.
-    if (sp.dx && sp.dy) speed = Math.floor((speed * 707) / 1000);
-    const x = Math.min(maxX, Math.max(0, sp.x + sp.dx * speed));
-    const toX = cellOf(s, x, sp.y);
-    if (toX === here || walkable(s, cfg, p, toX)) sp.x = x;
-    const y = Math.min(maxY, Math.max(0, sp.y + sp.dy * speed));
-    const from = cellOf(s, sp.x, sp.y), toY = cellOf(s, sp.x, y);
-    if (toY === from || walkable(s, cfg, p, toY)) sp.y = y;
+    if (!sp.dx && !sp.dy) continue;
+    if (sp.mode === 'walk') {
+      moveBody(s, cfg, p, sp, sp.dx, sp.dy, 100);
+    } else if (sp.mode === 'embodied' && cfg.embodiment && sp.avatar && sp.avatar.status === 'active') {
+      moveBody(s, cfg, p, sp.avatar, sp.dx, sp.dy, cfg.embodiment.moveSpeedPercent);
+    }
   }
 }
 
@@ -505,9 +1497,16 @@ function knockOut(s: State, p: Player, events: GameEvent[]) {
   s.departures[p] = [];
   s.departTimer[p] = 0;
   for (const id of Object.keys(s.garrison[p])) s.garrison[p][id] = 0;
-  s.spirits[p].dx = 0;
-  s.spirits[p].dy = 0;
-  s.spirits[p].hold = null;
+  const sp = s.spirits[p];
+  if (sp.mode === 'embodied') sp.mode = 'walk';
+  sp.dx = 0;
+  sp.dy = 0;
+  sp.hold = null;
+  if (sp.avatar) {
+    sp.avatar.hp = 0;
+    sp.avatar.status = 'dead';
+    sp.avatar.respawnTimer = 0;
+  }
   events.push({ type: 'knocked-out', player: p });
 }
 
@@ -579,6 +1578,7 @@ function runFire(s: State, cfg: Config, events: GameEvent[]) {
   if (destroyed.length > 0) {
     const gone = new Set(destroyed.map((t) => t.uid));
     s.towers = s.towers.filter((t) => !gone.has(t.uid));
+    if (cfg.garrisons?.localDefenders) orphanDefenders(s, gone);
     for (const t of destroyed) {
       const def = cfg.content.towers[t.id];
       if (def.kind === 'spawner') {
@@ -615,6 +1615,7 @@ export function step(s: State, cfg: Config, actions: Action[] = []): GameEvent[]
   const standing = players(s).filter((p) => alive(s, p));
 
   if (s.tick % cfg.rules.incomeTicks === 0) for (const p of standing) s.gold[p] += cfg.rules.goldPerIncome;
+  if (cfg.embodiment) runAvatars(s, cfg, events);
 
   const sold = new Set<number>();
   for (const tower of s.towers) {
@@ -628,7 +1629,10 @@ export function step(s: State, cfg: Config, actions: Action[] = []): GameEvent[]
       s.troops = s.troops.filter((t) => t.hp > 0);
     }
   }
-  s.towers = s.towers.filter((t) => !sold.has(t.uid));
+  if (sold.size > 0) {
+    s.towers = s.towers.filter((t) => !sold.has(t.uid));
+    if (cfg.garrisons?.localDefenders) orphanDefenders(s, sold);
+  }
 
   if (cfg.fire) runFire(s, cfg, events);
 
@@ -639,8 +1643,14 @@ export function step(s: State, cfg: Config, actions: Action[] = []): GameEvent[]
   const blocked = blockedCells(s, cfg);
   const cost = cellCosts(s, cfg);
   const toCastles = castleDistances(s, blocked, cost);
-  marchOut(s, cfg, toCastles, cost);
+  if (cfg.garrisons?.localDefenders) spawnLocalDefenders(s, cfg, blocked, toCastles, cost, events);
+  marchOut(s, cfg, blocked, toCastles, cost);
+  if (cfg.garrisons?.localDefenders) {
+    updateRallyDestinations(s, cfg, blocked);
+    updateEngagements(s, cfg);
+  }
   moveTroops(s, cfg, blocked, toCastles, cost, events);
+  if (cfg.garrisons?.localDefenders) resolveMelee(s, cfg, events);
 
   for (const p of standing) if (!alive(s, p)) knockOut(s, p, events);
   s.winner = evaluateObjective(s, cfg.objective);

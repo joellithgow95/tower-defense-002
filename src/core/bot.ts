@@ -4,7 +4,7 @@
  * Its spirit stays on its castle and flies as the wisp to build anywhere on its land, unless it is a keeper (below).
  */
 import { blockedCells, cellCosts, distances, nextStep } from './grid';
-import { CELL, alive, checkBuild, enemies, garrisonRoom, inTerritory, machineInReach, players, spiritDef, walkable } from './sim';
+import { CELL, alive, checkBuild, enemies, garrisonRoom, inTerritory, machineInReach, players, spawnerLocalCap, spiritDef, walkable } from './sim';
 import type { Action, Config, Player, SpiritMode, State } from './types';
 
 export interface BotOptions {
@@ -45,8 +45,14 @@ export function createBot(player: Player, seed: number, options: BotOptions = {}
     const as = (mode: SpiritMode, action: Action): Action[] =>
       s.spirits[player].mode === mode ? [action] : [{ type: 'spirit-mode', player, mode }, action];
     const foes = players(s).filter((q) => alive(s, q) && enemies(s, player, q));
-    const army = Object.values(s.garrison[player]).reduce((a, b) => a + b, 0);
-    const cap = Object.keys(cfg.content.troops).reduce((sum, id) => sum + garrisonRoom(s, cfg, player, id), 0);
+    const castleArmy = Object.values(s.garrison[player]).reduce((a, b) => a + b, 0);
+    const defenderArmy = cfg.garrisons?.localDefenders
+      ? s.troops.filter((t) => t.player === player && t.role === 'defend' && t.hp > 0).length
+      : 0;
+    const army = castleArmy + defenderArmy;
+    const cap = cfg.garrisons?.localDefenders
+      ? s.towers.filter((t) => t.player === player && t.demolish === 0).reduce((sum, t) => sum + spawnerLocalCap(cfg, t.id), 0)
+      : Object.keys(cfg.content.troops).reduce((sum, id) => sum + garrisonRoom(s, cfg, player, id), 0);
     const attackAt = cap > 0 ? Math.min(cap, Math.max(4, Math.floor((cap * attackShare) / 100))) : 1;
     if (army >= attackAt && foes.length) {
       attackShare = 60 + (random() % 41);

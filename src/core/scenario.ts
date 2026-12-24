@@ -27,7 +27,9 @@ import type {
   BuildingMaterial,
   Config,
   Content,
+  EmbodimentMechanicConfig,
   FireMechanicConfig,
+  GarrisonMechanicConfig,
   MachineDef,
   MapDef,
   MatchPresetId,
@@ -80,6 +82,23 @@ export const fireMechanicBounds = {
   burnTickInterval: [1, 36_000],
   burnDamage: [1, 10_000],
 } as const;
+export const garrisonMechanicBounds = {
+  localCapacity: [1, 20],
+  guardRadius: [500, 10_000],
+  rallyRadius: [500, 20_000],
+  meleeDamage: [1, 1_000],
+  meleeTicks: [1, 600],
+} as const;
+export const embodimentMechanicBounds = {
+  maxHealth: [1, 10_000],
+  moveSpeedPercent: [25, 200],
+  attackDamage: [1, 1_000],
+  attackRange: [500, 10_000],
+  attackCooldownTicks: [1, 600],
+  respawnTicks: [60, 36_000],
+  abilityCooldownTicks: [1, 36_000],
+  abilityRange: [500, 10_000],
+} as const;
 
 /**
  * Typed registry of deterministic gameplay mechanics a scenario pack may opt into.
@@ -110,6 +129,95 @@ export const mechanicRegistry = {
         burnTickInterval: requireInt(fields.burnTickInterval, fireMechanicBounds.burnTickInterval, `${where}.burnTickInterval`),
         burnDamage: requireInt(fields.burnDamage, fireMechanicBounds.burnDamage, `${where}.burnDamage`),
       };
+    },
+  },
+  garrisons: {
+    description: 'Configurable troop spawn origin, deployment policy, and persistent on-map defensive garrisons.',
+    parse(value: unknown, where: string): GarrisonMechanicConfig {
+      const fields = objectAt(value, where);
+      checkKeys(fields, {
+        spawnOrigin: true,
+        deploymentPolicy: true,
+        localDefenders: true,
+        localCapacity: true,
+        guardRadius: true,
+        rallyRadius: true,
+        meleeDamage: true,
+        meleeTicks: true,
+        consumeCapacityWhileDeployed: true,
+      }, where);
+      if (fields.spawnOrigin !== 'castle' && fields.spawnOrigin !== 'spawner') {
+        throw new Error(`${where}.spawnOrigin must be "castle" or "spawner".`);
+      }
+      if (fields.deploymentPolicy !== 'manual' && fields.deploymentPolicy !== 'auto') {
+        throw new Error(`${where}.deploymentPolicy must be "manual" or "auto".`);
+      }
+      if (typeof fields.localDefenders !== 'boolean') {
+        throw new Error(`${where}.localDefenders must be true or false.`);
+      }
+      if (typeof fields.consumeCapacityWhileDeployed !== 'boolean') {
+        throw new Error(`${where}.consumeCapacityWhileDeployed must be true or false.`);
+      }
+      const out: GarrisonMechanicConfig = {
+        spawnOrigin: fields.spawnOrigin,
+        deploymentPolicy: fields.deploymentPolicy,
+        localDefenders: fields.localDefenders,
+        localCapacity: requireInt(fields.localCapacity, garrisonMechanicBounds.localCapacity, `${where}.localCapacity`),
+        guardRadius: requireInt(fields.guardRadius, garrisonMechanicBounds.guardRadius, `${where}.guardRadius`),
+        meleeDamage: requireInt(fields.meleeDamage, garrisonMechanicBounds.meleeDamage, `${where}.meleeDamage`),
+        meleeTicks: requireInt(fields.meleeTicks, garrisonMechanicBounds.meleeTicks, `${where}.meleeTicks`),
+        consumeCapacityWhileDeployed: fields.consumeCapacityWhileDeployed,
+      };
+      if (Object.hasOwn(fields, 'rallyRadius')) {
+        out.rallyRadius = requireInt(fields.rallyRadius, garrisonMechanicBounds.rallyRadius, `${where}.rallyRadius`);
+      }
+      return out;
+    },
+  },
+  embodiment: {
+    description: 'Embodied physical avatar combat, spirit-view switching, death and respawn.',
+    parse(value: unknown, where: string): EmbodimentMechanicConfig {
+      const fields = objectAt(value, where);
+      checkKeys(fields, {
+        maxHealth: true,
+        moveSpeedPercent: true,
+        attackDamage: true,
+        attackRange: true,
+        attackCooldownTicks: true,
+        respawnTicks: true,
+        suspendedTargetable: true,
+        ability: true,
+        abilityCooldownTicks: true,
+        abilityRange: true,
+      }, where);
+      if (typeof fields.suspendedTargetable !== 'boolean') {
+        throw new Error(`${where}.suspendedTargetable must be true or false.`);
+      }
+      const out: EmbodimentMechanicConfig = {
+        maxHealth: requireInt(fields.maxHealth, embodimentMechanicBounds.maxHealth, `${where}.maxHealth`),
+        moveSpeedPercent: requireInt(fields.moveSpeedPercent, embodimentMechanicBounds.moveSpeedPercent, `${where}.moveSpeedPercent`),
+        attackDamage: requireInt(fields.attackDamage, embodimentMechanicBounds.attackDamage, `${where}.attackDamage`),
+        attackRange: requireInt(fields.attackRange, embodimentMechanicBounds.attackRange, `${where}.attackRange`),
+        attackCooldownTicks: requireInt(fields.attackCooldownTicks, embodimentMechanicBounds.attackCooldownTicks, `${where}.attackCooldownTicks`),
+        respawnTicks: requireInt(fields.respawnTicks, embodimentMechanicBounds.respawnTicks, `${where}.respawnTicks`),
+        suspendedTargetable: fields.suspendedTargetable,
+      };
+      if (Object.hasOwn(fields, 'ability')) {
+        if (fields.ability !== 'ignite') {
+          throw new Error(`${where}.ability must be "ignite".`);
+        }
+        out.ability = 'ignite';
+        out.abilityCooldownTicks = requireInt(fields.abilityCooldownTicks, embodimentMechanicBounds.abilityCooldownTicks, `${where}.abilityCooldownTicks`);
+        out.abilityRange = requireInt(fields.abilityRange, embodimentMechanicBounds.abilityRange, `${where}.abilityRange`);
+      } else {
+        if (Object.hasOwn(fields, 'abilityCooldownTicks')) {
+          throw new Error(`${where}.abilityCooldownTicks is only allowed when ability is set.`);
+        }
+        if (Object.hasOwn(fields, 'abilityRange')) {
+          throw new Error(`${where}.abilityRange is only allowed when ability is set.`);
+        }
+      }
+      return out;
     },
   },
 } as const;
@@ -561,6 +669,8 @@ function parseMechanics(value: unknown, where: string): ScenarioMechanics {
   const out: ScenarioMechanics = {};
   if (Object.hasOwn(fields, 'objective')) out.objective = mechanicRegistry.objective.parse(fields.objective, `${where}.objective`);
   if (Object.hasOwn(fields, 'fire')) out.fire = mechanicRegistry.fire.parse(fields.fire, `${where}.fire`);
+  if (Object.hasOwn(fields, 'garrisons')) out.garrisons = mechanicRegistry.garrisons.parse(fields.garrisons, `${where}.garrisons`);
+  if (Object.hasOwn(fields, 'embodiment')) out.embodiment = mechanicRegistry.embodiment.parse(fields.embodiment, `${where}.embodiment`);
   return out;
 }
 
@@ -817,6 +927,12 @@ export function resolveScenarioConfig(
   }
   if (manifest.mechanics?.fire) {
     config.fire = { ...manifest.mechanics.fire };
+  }
+  if (manifest.mechanics?.garrisons) {
+    config.garrisons = { ...manifest.mechanics.garrisons };
+  }
+  if (manifest.mechanics?.embodiment) {
+    config.embodiment = { ...manifest.mechanics.embodiment };
   }
   if (manifest.id !== defaultScenarioId) {
     config.scenario = { id: manifest.id, version: manifest.version };

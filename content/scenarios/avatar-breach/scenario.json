@@ -1,0 +1,101 @@
+{
+  "version": 1,
+  "id": "avatar-breach",
+  "name": "Avatar Breach (Embodiment + Fire + Garrisons)",
+  "description": "Switch between overhead spirit mode and a close third-person embodied avatar to fight troops, rally garrison defenders behind your charge, and ignite wooden mazes.",
+  "maps": [
+    "rocky-pass"
+  ],
+  "content": {
+    "troops": {
+      "use": ["soldier", "knight"]
+    },
+    "towers": {
+      "use": ["archer", "barracks", "knight_hall"],
+      "overrides": {
+        "archer": {
+          "material": "wood",
+          "health": 12
+        },
+        "barracks": {
+          "material": "wood",
+          "health": 18
+        },
+        "knight_hall": {
+          "material": "wood",
+          "health": 24
+        }
+      },
+      "define": {
+        "breach_stone_tower": {
+          "label": "Stone Tower",
+          "kind": "shooter",
+          "cost": 35,
+          "range": 2500,
+          "fireTicks": 48,
+          "damage": 2,
+          "material": "stone",
+          "health": 40
+        }
+      }
+    },
+    "spirits": {
+      "use": ["wisp", "mire"],
+      "overrides": {
+        "wisp": {
+          "kit": ["archer", "breach_stone_tower", "barracks"]
+        },
+        "mire": {
+          "kit": ["archer", "breach_stone_tower", "knight_hall"]
+        }
+      }
+    },
+    "terrain": {
+      "use": ["ground", "rock"]
+    },
+    "machines": {
+      "use": []
+    }
+  },
+  "mechanics": {
+    "objective": {
+      "kind": "elimination"
+    },
+    "fire": {
+      "ignitionTick": 3600,
+      "ignitionIntervalTicks": 1800,
+      "telegraphTicks": 180,
+      "spreadTicks": 120,
+      "burnTickInterval": 60,
+      "burnDamage": 2
+    },
+    "garrisons": {
+      "spawnOrigin": "spawner",
+      "deploymentPolicy": "manual",
+      "localDefenders": true,
+      "localCapacity": 3,
+      "guardRadius": 2500,
+      "rallyRadius": 4000,
+      "meleeDamage": 2,
+      "meleeTicks": 30,
+      "consumeCapacityWhileDeployed": true
+    },
+    "embodiment": {
+      "maxHealth": 40,
+      "moveSpeedPercent": 100,
+      "attackDamage": 5,
+      "attackRange": 1500,
+      "attackCooldownTicks": 30,
+      "respawnTicks": 1800,
+      "suspendedTargetable": false,
+      "ability": "ignite",
+      "abilityCooldownTicks": 300,
+      "abilityRange": 1500
+    }
+  },
+  "theme": {
+    "towers": {
+      "breach_stone_tower": "square-watchtower"
+    }
+  }
+}
