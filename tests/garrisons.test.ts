@@ -943,8 +943,8 @@ describe('garrison mobilization orders: rally, defend (recall), assault, and cou
 
     const nearTroops = s.troops.filter((t) => t.homeTowerUid === 1);
     const farTroops = s.troops.filter((t) => t.homeTowerUid === 2);
-    expect(nearTroops.every((t) => t.role === 'rally' && t.rallyCell === dest && t.rallyFollowAvatar === false)).toBe(true);
-    expect(farTroops.every((t) => t.role === 'defend' && t.rallyCell === undefined && t.rallyFollowAvatar === undefined)).toBe(true);
+    expect(nearTroops.every((t) => t.role === 'rally' && t.rallyCell === dest && t.rallyFollow === undefined)).toBe(true);
+    expect(farTroops.every((t) => t.role === 'defend' && t.rallyCell === undefined && t.rallyFollow === undefined)).toBe(true);
 
     // Run ticks until rallied troops reach rallyCell (3,2) and hold there while distant troops remain on their stationCells.
     for (let i = 0; i < 80; i++) step(s, cfg);
@@ -1016,7 +1016,7 @@ describe('garrison mobilization orders: rally, defend (recall), assault, and cou
     // Now recall (`defend`) the rallied defenders back to their stations!
     const recallEvents = step(s, cfg, [{ type: 'garrison-order', player: 0, order: 'defend' }]);
     expect(recallEvents).toContainEqual({ type: 'garrison-order', player: 0, order: 'defend', count: 2 });
-    expect(s.troops.every((t) => t.role === 'defend' && t.rallyCell === undefined && t.rallyFollowAvatar === undefined)).toBe(true);
+    expect(s.troops.every((t) => t.role === 'defend' && t.rallyCell === undefined && t.rallyFollow === undefined)).toBe(true);
 
     for (let i = 0; i < 280; i++) step(s, cfg);
     expect(s.troops.find((t) => t.uid === 10)!.from).toBe(stationA);
@@ -1121,11 +1121,24 @@ describe('embodiment + garrisons integration: leading the charge', () => {
     expect(s.spirits[0].avatar!.status).toBe('active');
     expect(s.spirits[0].avatar!.x).toBeGreaterThan(2 * CELL);
 
-    // Issue rally WITHOUT explicit (x, y) while embodied -> recruits defenders with rallyFollowAvatar: true!
+    // Issue rally WITHOUT explicit (x, y) while embodied -> recruits defenders with rallyFollow: 'avatar'!
     const rallyEvents = step(s, cfg, [{ type: 'garrison-order', player: 0, order: 'rally' }]);
     expect(rallyEvents).toContainEqual(expect.objectContaining({ type: 'garrison-order', player: 0, order: 'rally', count: 2 }));
-    expect(s.troops.every((t) => t.role === 'rally' && t.rallyFollowAvatar === true)).toBe(true);
+    expect(s.troops.every((t) => t.role === 'rally' && t.rallyFollow === 'avatar')).toBe(true);
     const initialRallyCell = s.troops[0].rallyCell!;
+
+    // Briefly switching back to overhead walk mode (spirit still at castle 0,2) suspends the avatar forward:
+    // the avatar-rallied squad must HOLD near the suspended avatar rather than snapping back to the spirit's castle!
+    step(s, cfg, [{ type: 'spirit-mode', player: 0, mode: 'walk' }]);
+    expect(s.spirits[0].avatar!.status).toBe('suspended');
+    for (let i = 0; i < 10; i++) step(s, cfg);
+    expect(s.troops.every((t) => t.role === 'rally' && t.rallyFollow === 'avatar' && t.rallyCell === initialRallyCell)).toBe(true);
+
+    // Re-embodying resumes advancing east from the suspended position and the squad resumes following!
+    step(s, cfg, [
+      { type: 'spirit-mode', player: 0, mode: 'embodied' },
+      { type: 'spirit-move', player: 0, x: 1, y: 0 },
+    ]);
 
     // Continue advancing east toward (6,2): rallied troops' rallyCell updates dynamically to track the live avatar!
     let avatarDiedAt: { x: number; y: number } | null = null;
@@ -1138,11 +1151,11 @@ describe('embodiment + garrisons integration: leading the charge', () => {
     expect(s.spirits[0].avatar!.status).toBe('dead');
     expect(s.spirits[0].mode).toBe('walk');
 
-    // On avatar death: rallyFollowAvatar cleared to false and last rallyCell advanced east of initialRallyCell (NOT back at castle 0!).
+    // On avatar death: rallyFollow cleared and last rallyCell advanced east of initialRallyCell (NOT back at castle 0!).
     const holdCell = s.troops[0].rallyCell!;
     expect(holdCell % s.width).toBeGreaterThan(initialRallyCell % s.width);
     expect(holdCell).not.toBe(s.bases[0]);
-    expect(s.troops.every((t) => t.role === 'rally' && t.rallyFollowAvatar === false && t.rallyCell === holdCell)).toBe(true);
+    expect(s.troops.every((t) => t.role === 'rally' && t.rallyFollow === undefined && t.rallyCell === holdCell)).toBe(true);
 
     // Even after the avatar respawns back at castle (0,2), the squad holds `holdCell` cleanly without teleporting or snapping back!
     for (let i = 0; i < 80; i++) step(s, cfg);
@@ -1150,7 +1163,7 @@ describe('embodiment + garrisons integration: leading the charge', () => {
     for (const t of s.troops) {
       expect(t.role).toBe('rally');
       expect(t.rallyCell).toBe(holdCell);
-      expect(t.rallyFollowAvatar).toBe(false);
+      expect(t.rallyFollow).toBeUndefined();
     }
   });
 });

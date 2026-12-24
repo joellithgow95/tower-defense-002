@@ -275,7 +275,7 @@ export interface Troop {
   role?: TroopRole;
   stationCell?: number;
   rallyCell?: number;
-  rallyFollowAvatar?: boolean;
+  rallyFollow?: 'avatar' | 'spirit';
   engagedWith?: number | null;
   meleeTimer?: number;
 }
