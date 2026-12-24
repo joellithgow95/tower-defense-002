@@ -18,7 +18,7 @@ import { createSingleGamepadInput } from './gamepad';
 import { createLocalControllers } from './local-controllers';
 import { createMapPicker } from './map-picker';
 import { createMenu, readInvite, type MenuScreen } from './menu';
-import { PLAYER_COLORS } from './models';
+import { PLAYER_COLORS, modelThemeFor } from './models';
 import { ROOM_CODE, connect, newRoomCode } from './online';
 import { type LocalSpirit, createView } from './view';
 
@@ -32,7 +32,7 @@ const canvas = $('board') as HTMLCanvasElement;
   }
 }
 
-const view = createView(canvas);
+const view = createView(canvas, modelThemeFor(new URLSearchParams(location.search).get('theme')));
 const gamepad = createSingleGamepadInput();
 const controllers = createLocalControllers();
 const settings = createControllerSettings($('controller-settings') as HTMLDialogElement, suspendControllers);

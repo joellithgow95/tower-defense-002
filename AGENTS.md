@@ -53,7 +53,7 @@ Multiplayer, replays, puzzles, bots and training all rely on these.
 ## Content
 
 - `speed` is thousandths of a cell per second; `range` is thousandths of a cell; `...Ticks` are 60ths of a second.
-- A new tower or troop works with a placeholder block until it gets a model in `src/game/models.ts`.
+- A new tower or troop works with a placeholder block until it is mapped to a model in `defaultModelTheme` in `src/game/models.ts`. Models and themes are presentation only; see [the first-change guide](docs/first-change.md#try-an-art-change).
 - A new map is a new file in `content/maps/`: the game finds it by itself, and its file name is its id. It lists the game `modes` it supports; the modes in `src/core/config.ts` say which players are on which team. See [`docs/gameplay/maps.md`](docs/gameplay/maps.md).
 - Board size comes from the map file, so smaller boards need no code change. Player 0's castle is `1` in the map file, player 1's is `2`, and so on. Where each player may build comes from `buildRadius` and `castleNoBuildRadius` in `content/rules.json`, not from the map.
 

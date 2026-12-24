@@ -5,9 +5,9 @@ import type { Config, GameEvent, Player, State } from '../core/types';
 
 /** A player this screen controls, and where its wisp is pointing (null while walking or idle). */
 export type LocalSpirit = { player: Player; wisp: { x: number; y: number } | null };
-import { PLAYER_COLORS, castleModel, rockModel, shallowFoundationModel, sluiceLeaf, sluiceWheel, spiritModel, terrainModel, towerModel, troopModel } from './models';
+import { PLAYER_COLORS, defaultModelTheme, castleModel, rockModel, shallowFoundationModel, sluiceLeaf, sluiceWheel, spiritModel, terrainModel, towerModel, troopModel } from './models';
 
-export function createView(canvas: HTMLCanvasElement) {
+export function createView(canvas: HTMLCanvasElement, theme = defaultModelTheme) {
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: false });
   renderer.shadowMap.enabled = true;
   const scene = new THREE.Scene();
@@ -147,7 +147,7 @@ export function createView(canvas: HTMLCanvasElement) {
     });
     state.bases.forEach((cell, player) => { const c = castleModel(player); place(c, cell); board.add(c); });
     spirits = state.spirits.map((sp, player) => {
-      const walk = spiritModel(sp.id, 'walk', player), cursor = spiritModel(sp.id, 'cursor', player);
+      const walk = spiritModel(sp.id, 'walk', player, theme), cursor = spiritModel(sp.id, 'cursor', player, theme);
       const reach = new THREE.Mesh(reachGeometry, new THREE.MeshBasicMaterial({ color: PLAYER_COLORS[player], transparent: true, opacity: 0.5, depthWrite: false }));
       reach.rotation.x = -Math.PI / 2;
       board.add(walk, cursor, reach);
@@ -267,7 +267,7 @@ export function createView(canvas: HTMLCanvasElement) {
       const ruined = !alive(state, t.player);
       if (v && v.ruined !== ruined) { board.remove(v.model); v = undefined; }
       if (!v) {
-        const model = towerModel(t.id, t.player, ruined);
+        const model = towerModel(t.id, t.player, ruined, theme);
         if (terrainKinds[state.terrain[t.cell]] === 'shallows') {
           // Keep the footing attached to the model through sale and ruin.
           model.add(shallowFoundationModel());
@@ -284,7 +284,7 @@ export function createView(canvas: HTMLCanvasElement) {
     for (const t of state.troops) {
       let v = troops.get(t.uid);
       if (!v) {
-        const model = troopModel(t.id, t.player);
+        const model = troopModel(t.id, t.player, theme);
         const bar = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.05, 0.05), new THREE.MeshBasicMaterial({ color: 0x8dff70 }));
         bar.position.y = 0.95;
         model.add(bar);

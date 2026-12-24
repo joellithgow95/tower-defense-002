@@ -5,6 +5,8 @@
 import * as THREE from 'three';
 import type { Player, SpiritMode } from '../core/types';
 
+type ModelBuilder = (group: THREE.Group, color: number) => void;
+
 /** One colour per player: blue, orange, yellow, purple. Player 0's is first. */
 export const PLAYER_COLORS = [0x4da3ff, 0xff7a59, 0xffd166, 0xb07cff] as const;
 /** A fallen player's buildings turn to grey ruins. */
@@ -111,31 +113,26 @@ function mireCursor(g: THREE.Group, color: number) {
 /** Height the cursor form floats at; the view only bobs it around ground level. */
 const CURSOR_HEIGHT = 0.74;
 
-/** A player's spirit, by spirit id and mode. An unknown spirit shows as a plain light. */
-export function spiritModel(id: string, mode: SpiritMode, player: Player) {
-  const g = new THREE.Group();
-  const color = PLAYER_COLORS[player];
-  if (id === 'wisp') (mode === 'walk' ? wispWalk : wispCursor)(g, color);
-  else if (id === 'mire') (mode === 'walk' ? mireWalk : mireCursor)(g, color);
-  else spiritLight(g, color, 0.2, 0.25, 0.3);
-  if (mode === 'cursor') for (const c of g.children) c.position.y += CURSOR_HEIGHT;
-  return g;
-}
+const spiritModels = {
+  'mist-lantern': { walk: wispWalk, cursor: wispCursor },
+  'moss-stone': { walk: mireWalk, cursor: mireCursor },
+} satisfies Record<string, Record<SpiritMode, ModelBuilder>>;
 
 const STONE = 0xb8b2a6, WOOD = 0x8a5a3b, SKIN = 0xf2c29b, STEEL = 0xc9d3dd;
 
-const towers: Record<string, (g: THREE.Group, color: number) => void> = {
-  archer(g, color) {
+// Model names describe the artwork. Gameplay IDs are mapped to them below.
+const towerModels = {
+  'round-watchtower'(g, color) {
     part(g, tube(0.28, 0.36, 0.8, 7), STONE, 0, 0.4, 0);
     part(g, tube(0.38, 0.34, 0.18, 7), WOOD, 0, 0.88, 0);
     part(g, cone(0.42, 0.45, 7), color, 0, 1.28, 0);
   },
-  barracks(g, color) {
+  'roofed-house'(g, color) {
     part(g, box(0.82, 0.4, 0.7), STONE, 0, 0.2, 0);
     part(g, cone(0.64, 0.42, 4), color, 0, 0.61, 0).rotation.y = Math.PI / 4;
     part(g, box(0.2, 0.26, 0.05), WOOD, 0, 0.13, 0.36);
   },
-  knight_hall(g, color) {
+  'fortified-hall'(g, color) {
     part(g, box(0.86, 0.55, 0.74), STONE, 0, 0.28, 0);
     for (const x of [-0.34, 0.34]) {
       part(g, tube(0.14, 0.16, 0.95, 6), STONE, x, 0.48, -0.26);
@@ -144,36 +141,82 @@ const towers: Record<string, (g: THREE.Group, color: number) => void> = {
     part(g, box(0.9, 0.12, 0.78), color, 0, 0.6, 0);
     part(g, box(0.28, 0.34, 0.05), WOOD, 0, 0.17, 0.38);
   },
-};
+  // A small alternate model for comparing art with identical game rules.
+  'square-watchtower'(g, color) {
+    part(g, box(0.55, 0.8, 0.55), STONE, 0, 0.4, 0);
+    part(g, box(0.75, 0.18, 0.75), WOOD, 0, 0.88, 0);
+    part(g, cone(0.53, 0.45, 4), color, 0, 1.28, 0).rotation.y = Math.PI / 4;
+  },
+} satisfies Record<string, ModelBuilder>;
 
-const troops: Record<string, (g: THREE.Group, color: number) => void> = {
-  soldier(g, color) {
+const troopModels = {
+  'light-infantry'(g, color) {
     part(g, tube(0.1, 0.15, 0.28, 6), color, 0, 0.2, 0);
     part(g, lump(0.11), SKIN, 0, 0.43, 0);
     part(g, cone(0.12, 0.14, 6), STEEL, 0, 0.55, 0);
   },
-  knight(g, color) {
+  'armored-knight'(g, color) {
     part(g, box(0.34, 0.38, 0.28), STEEL, 0, 0.27, 0);
     part(g, box(0.22, 0.22, 0.22), STEEL, 0, 0.58, 0);
     part(g, box(0.06, 0.16, 0.2), color, 0, 0.76, 0);
     part(g, box(0.07, 0.3, 0.26), color, 0.23, 0.28, 0.04);
   },
+} satisfies Record<string, ModelBuilder>;
+
+/** Presentation only. Keys are stable content IDs; values select artwork from the registries above. */
+export interface ModelTheme {
+  readonly towers: Readonly<Partial<Record<string, keyof typeof towerModels>>>;
+  readonly troops: Readonly<Partial<Record<string, keyof typeof troopModels>>>;
+  readonly spirits: Readonly<Partial<Record<string, keyof typeof spiritModels>>>;
+}
+
+export const defaultModelTheme: ModelTheme = {
+  towers: { archer: 'round-watchtower', barracks: 'roofed-house', knight_hall: 'fortified-hall' },
+  troops: { soldier: 'light-infantry', knight: 'armored-knight' },
+  spirits: { wisp: 'mist-lantern', mire: 'moss-stone' },
 };
 
-/** A tower or troop the code has no model for yet shows as a player-coloured block, so new content still works. */
-function build(table: typeof towers, id: string, color: number) {
+/** A local art experiment. All other models use the default artwork. */
+const previewModelTheme: ModelTheme = {
+  ...defaultModelTheme,
+  towers: { ...defaultModelTheme.towers, archer: 'square-watchtower' },
+};
+
+/** Choose a theme using a local URL parameter; unknown names use the default. */
+export function modelThemeFor(name: string | null): ModelTheme {
+  return name === 'preview' ? previewModelTheme : defaultModelTheme;
+}
+
+function mappedModel<T>(table: Record<string, T>, mapping: Readonly<Partial<Record<string, string>>>, id: string): T | undefined {
+  const model = Object.hasOwn(mapping, id) ? mapping[id] : undefined;
+  return model && Object.hasOwn(table, model) ? table[model] : undefined;
+}
+
+/** A player's spirit, by content ID and mode. An unmapped spirit shows as a plain light. */
+export function spiritModel(id: string, mode: SpiritMode, player: Player, theme = defaultModelTheme) {
   const g = new THREE.Group();
-  if (table[id]) table[id](g, color);
+  const color = PLAYER_COLORS[player];
+  const model = mappedModel(spiritModels, theme.spirits, id);
+  if (model) model[mode](g, color);
+  else spiritLight(g, color, 0.2, 0.25, 0.3);
+  if (mode === 'cursor') for (const c of g.children) c.position.y += CURSOR_HEIGHT;
+  return g;
+}
+
+/** An unmapped tower or troop shows as a player-coloured block, so new content still works. */
+function build(builder: ModelBuilder | undefined, color: number) {
+  const g = new THREE.Group();
+  if (builder) builder(g, color);
   else part(g, box(0.5, 0.5, 0.5), color, 0, 0.25, 0);
   return g;
 }
-export const towerModel = (id: string, player: Player, ruined = false) => {
-  const g = build(towers, id, ruined ? RUIN : PLAYER_COLORS[player]);
+export const towerModel = (id: string, player: Player, ruined = false, theme = defaultModelTheme) => {
+  const g = build(mappedModel(towerModels, theme.towers, id), ruined ? RUIN : PLAYER_COLORS[player]);
   if (ruined) g.scale.y = 0.6;
   return g;
 };
-export const troopModel = (id: string, player: Player) => {
-  const g = build(troops, id, PLAYER_COLORS[player]);
+export const troopModel = (id: string, player: Player, theme = defaultModelTheme) => {
+  const g = build(mappedModel(troopModels, theme.troops, id), PLAYER_COLORS[player]);
   g.scale.setScalar(1.35);
   return g;
 };
