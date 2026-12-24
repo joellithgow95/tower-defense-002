@@ -51,8 +51,8 @@ Returning from `embodied` to `walk` or `cursor` mode leaves the avatar's physica
 ## Combat, ignition, and the death/respawn tradeoff
 
 - **`avatar-attack`**: strikes the nearest living hostile troop within `attackRange` (lowest `uid` breaks ties), pays the troop's normal gold bounty on kill, and starts `attackCooldownTicks`. Allied troops are never struck.
-- **`avatar-ability` (`"ignite"`)**: targets the nearest standing non-burning combustible (`material: "wood"`) tower within `abilityRange` (or an explicit valid `(x, y)` cell), starting a fire telegraph—or immediately promoting an already-telegraphed wood tower to burning. Stone buildings (`material: "stone"`) cannot be ignited.
-- **Death and respawn**: hostile shooter towers target enemy troops first, then targetable enemy avatars. If an avatar's HP reaches `0`, it emits `avatar-death`, returns the player to overhead `walk` mode, stops any rallied squad from following (`rallyFollowAvatar = false` so the squad holds its last `rallyCell` instead of teleporting), and starts `respawnTicks`. Until the timer reaches `0`, re-embodying and avatar actions are refused (`avatar-dead`). Once `respawnTicks` elapses, the avatar respawns at the player's castle in `status: "suspended"` at full HP (`avatar-respawn`).
+- **`avatar-ability` (`"ignite"`)**: targets the nearest standing non-burning enemy combustible (`material: "wood"`) tower within `abilityRange` (or an explicit valid `(x, y)` cell), starting a fire telegraph—or immediately promoting an already-telegraphed wood tower to burning. Stone buildings (`material: "stone"`) and your own or allied towers cannot be ignited.
+- **Death and respawn**: hostile shooter towers target enemy troops first, then targetable enemy avatars. If an avatar's HP reaches `0`, it emits `avatar-death`, returns the player to overhead `walk` mode, stops any rallied squad from following (clearing `rallyFollow` so the squad holds its last `rallyCell` instead of teleporting), and starts `respawnTicks`. Until the timer reaches `0`, re-embodying and avatar actions are refused (`avatar-dead`). Once `respawnTicks` elapses, the avatar respawns at the player's castle in `status: "suspended"` at full HP (`avatar-respawn`).
 - **Sacrificial breach**: because fire continues spreading and burning independently once started, a player can sprint their avatar into enemy turret fire to ignite a wooden choke point—trading `respawnTicks` of avatar uptime to crack open a maze for an assaulting wave.
 
 ## Presentation-only third-person camera and visuals
@@ -70,9 +70,17 @@ In scenarios with `mechanics.embodiment`, `#game-controls` reveals `#embodiment-
 - **`V` / Embody–Spirit button**: toggle between overhead spirit mode (`walk`) and third-person `embodied` mode.
 - **`WASD` / Arrow keys / Hold mouse button**: move your avatar while embodied (and move your spirit body while walking).
 - **`F` / Strike button**: execute `avatar-attack` against the nearest hostile troop in range.
-- **`G` / Ignite button**: trigger `avatar-ability` (`ignite`) on a nearby wooden tower (shown only when `ability: "ignite"` is configured).
+- **`G` / Ignite button**: trigger `avatar-ability` (`ignite`) on a nearby enemy wooden tower (shown only when `ability: "ignite"` is configured).
 - **`Q`**: switch cleanly between overhead `walk` and `cursor` modes (leaving `embodied` mode if active).
 - **`R` / `H` / `Space`** (when combined with [defensive garrisons](garrisons.md)): rally nearby defenders to follow your embodied avatar (`R`), recall them (`H`), or launch/assault (`Space`).
+
+On a controller (solo or online, default bindings), the stick or D-pad moves the avatar and other buttons change meaning while embodied:
+
+- **`Y` / Triangle**: enter or leave your avatar. It shares the wheel-holding binding, so while walking with a map wheel in reach it holds the wheel instead.
+- **`A` / Cross** strikes and **`X` / Square** ignites, in place of build and sell.
+- **`B` / Circle** returns to overhead `walk`, and **`RT` / `R2`** launches or assaults.
+
+Rallying and recalling defenders have no controller button yet, and local multiplayer has no embodied controls yet.
 
 ## Scenario pack (`avatar-breach`)
 

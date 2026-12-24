@@ -652,6 +652,8 @@ function grabWheel(p: Player): Action | null {
   const way = enemy !== undefined ? -s.spirits[enemy].hold!.way : ally !== undefined ? s.spirits[ally].hold!.way : s.machines[i].open ? -1 : 1;
   return { type: 'hold', player: p, x: near.cell % s.width, y: Math.floor(near.cell / s.width), way };
 }
+/** Whether `p` is walking with a wheel in reach. */
+const wheelInReach = (p: Player) => walking(p) && withinReach(match.state, config, p).some((r) => r.kind === 'machine');
 const letGo = (p: Player): Action => ({ type: 'hold', player: p, x: 0, y: 0, way: 0 });
 /** Whether this screen's own player is holding the hold key or button. */
 let holdingWheel = false, padHolding = false, wheelHinted = false;
@@ -914,7 +916,7 @@ function react(events: GameEvent[], wasAlive: boolean) {
     say(e.open ? `The ${label.toLowerCase()} opens: the causeway is cut, and two fords rise from the channel.` : `The ${label.toLowerCase()} closes: the causeway runs straight across again.`, 4);
   }
   // The first time your body comes within reach of a wheel, say how to turn it.
-  const nearWheel = !local && me >= 0 && walking() && withinReach(match.state, config, me).some((r) => r.kind === 'machine');
+  const nearWheel = !local && me >= 0 && wheelInReach(me);
   if (nearWheel && !wheelHinted) {
     wheelHinted = true;
     say(`Hold F (or ${BUTTON_LABELS[soloProfile.bindings.hold]} on a controller) to turn the wheel. Other spirits at it push the other way.`, 5);
@@ -966,14 +968,18 @@ function readController(now: number) {
   const label = (button: number) => BUTTON_LABELS[button];
   const towerButtons = [bindings.previous, bindings.next].map(label).join(' · ');
   const wheelHelp = config.map.machines?.length ? ` · ${label(bindings.hold)}  Hold wheel` : '';
+  const embodyHelp = config.embodiment ? ` · ${label(bindings.hold)}  Embody` : '';
+  const igniteHelp = config.embodiment?.ability ? ` · ${label(bindings.sell)}  Ignite` : '';
   const pauseHelp = ` · ${label(bindings.pause)}  Menu`;
   const help = ended
     ? `${label(bindings.restart)}  ${net ? 'Lobby' : 'Play again'}`
     : paused
       ? `${label(bindings.pause)}  Resume · ${label(bindings.restart)}  Restart`
-      : walking()
-        ? `Stick / D-pad  Walk · ${towerButtons}  Tower · ${label(bindings.build)}  Build here${wheelHelp} · ${label(bindings.mode)}  Fly · ${label(bindings.launch)}  Launch${pauseHelp}`
-        : `Stick / D-pad  Fly · ${towerButtons}  Tower · ${label(bindings.build)}  Build or aim · ${label(bindings.sell)}  Sell · ${label(bindings.launch)}  Launch · ${label(bindings.mode)}  Walk${pauseHelp}`;
+      : embodied()
+        ? `Stick / D-pad  Move · ${label(bindings.build)}  Strike${igniteHelp} · ${label(bindings.launch)}  Launch · ${label(bindings.mode)}  Spirit${pauseHelp}`
+        : walking()
+          ? `Stick / D-pad  Walk · ${towerButtons}  Tower · ${label(bindings.build)}  Build here${wheelHelp}${embodyHelp} · ${label(bindings.mode)}  Fly · ${label(bindings.launch)}  Launch${pauseHelp}`
+          : `Stick / D-pad  Fly · ${towerButtons}  Tower · ${label(bindings.build)}  Build or aim · ${label(bindings.sell)}  Sell · ${label(bindings.launch)}  Launch · ${label(bindings.mode)}  Walk${embodyHelp}${pauseHelp}`;
   const helpWithSettings = `${help} · View / Create  Settings`;
   if (controllerHelp.textContent !== helpWithSettings) controllerHelp.textContent = helpWithSettings;
 
@@ -1003,8 +1009,12 @@ function readController(now: number) {
   if (paused || ended) return;
 
   if (pressed(bindings.mode)) toggleMode();
-  if (pressed(bindings.hold) && walking()) { startHold(); padHolding = holdingWheel; }
-  if (input.move && !walking()) {
+  // The hold button turns a wheel in reach; anywhere else, in an embodiment scenario, it enters or leaves your avatar.
+  if (pressed(bindings.hold)) {
+    if (config.embodiment && !wheelInReach(me)) toggleEmbodied();
+    else if (walking()) { startHold(); padHolding = holdingWheel; }
+  }
+  if (input.move && !movingBody()) {
     const { width, height } = match.state;
     cursor = {
       x: Math.min(width - 1, Math.max(0, cursor.x + input.move.x)),
@@ -1012,14 +1022,18 @@ function readController(now: number) {
     };
     hover = cursor;
   }
-  if (tower) {
+  if (tower && !embodied()) {
     const kit = kitCards();
     const index = kit.findIndex((card) => card.id === selected);
     selected = kit[(index + tower + kit.length) % kit.length].id;
   }
   if (pressed(bindings.target)) cycleTarget();
   if (pressed(bindings.launch)) launch();
-  if (pressed(bindings.sell)) {
+  if (embodied()) {
+    // You can't build or sell from inside the avatar, so those buttons fight instead.
+    if (pressed(bindings.build)) avatarAttack();
+    if (pressed(bindings.sell)) avatarAbility();
+  } else if (pressed(bindings.sell)) {
     if (walking()) say('Fly as the wisp to point at a building and sell it.');
     else sell();
   } else if (pressed(bindings.build)) {
