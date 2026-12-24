@@ -90,6 +90,8 @@ Currently registered mechanics:
 
 - **`objective`**: `{ "kind": "elimination" }` (see [Match objectives](objectives.md)).
 - **`fire`**: `{ "ignitionTick", "ignitionIntervalTicks", "telegraphTicks", "spreadTicks", "burnTickInterval", "burnDamage" }` — opt-in telegraphed ignition, orthogonal fire spread across `wood` buildings, and burn damage (see [Woodland Siege](woodland-siege.md)).
+- **`garrisons`**: `{ "spawnOrigin", "deploymentPolicy", "localDefenders", "localCapacity", "guardRadius", "rallyRadius?", "meleeDamage", "meleeTicks", "consumeCapacityWhileDeployed" }` — opt-in spawner-origin deployment, persistent on-map defenders, deterministic 1v1 melee combat, and tactical mobilization orders (see [Local troop spawning and defensive garrisons](garrisons.md)).
+- **`embodiment`**: `{ "maxHealth", "moveSpeedPercent", "attackDamage", "attackRange", "attackCooldownTicks", "respawnTicks", "suspendedTargetable", "ability?", "abilityCooldownTicks?", "abilityRange?" }` — opt-in embodied avatar mode, melee strikes, optional ignition breaching, and presentation-only third-person view switching (see [Embodied avatar combat and spirit-view switching](embodiment.md)).
 
 Any unknown mechanic ID fails validation during `npm run check`.
 
