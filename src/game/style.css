@@ -91,3 +91,13 @@ kbd { opacity: .65; font-size: 12px; margin-left: 4px; }
 body.local #controller-help { position: static; width: auto; transform: none; }
 body.local #players .side { flex-direction: column; gap: 2px; }
 button:disabled { opacity: .55; cursor: default; }
+
+#room-balance { display: grid; gap: 10px; padding: 12px; border: 1px solid #465576; border-radius: 10px; }
+#room-balance p { font-size: 13px; }
+#balance-fields { display: grid; gap: 8px; }
+#balance-fields fieldset { min-width: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; border: 1px solid #465576; padding: 8px; border-radius: 6px; }
+#balance-fields legend { font-size: 13px; padding: 0 4px; }
+#balance-fields label { font-size: 12px; }
+#balance-fields input { padding: 6px; }
+#balance-fields input::placeholder { color: #afbdd1; opacity: 1; }
+@media (max-width: 360px) { #balance-fields fieldset { grid-template-columns: 1fr; } }

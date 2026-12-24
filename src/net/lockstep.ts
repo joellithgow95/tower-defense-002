@@ -1,7 +1,8 @@
 /**
  * The browser's half of online play: runs the match only as far as the server has confirmed,
  * applying each action on the tick the server stamped it with. No networking here, so tests can drive it.
- * The caller turns the start message's map and mode into a config (src/core/maps.ts), so this file needs no map files.
+ * The caller resolves the start message's map, mode and settings into a config (src/core/maps.ts),
+ * so this file needs no map files.
  */
 import { createBot } from '../core/bot';
 import { withSpirits } from '../core/sim';
