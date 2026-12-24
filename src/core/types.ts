@@ -137,12 +137,35 @@ export interface FireMechanicConfig {
   /** Whole-number HP damage dealt per burn interval. */
   burnDamage: number;
 }
+export type GarrisonSpawnOrigin = 'castle' | 'spawner';
+export type GarrisonDeploymentPolicy = 'manual' | 'auto';
+export type TroopRole = 'march' | 'defend' | 'rally';
+/** Deterministic parameters for the opt-in local troop spawning & defensive garrisons mechanic. */
+export interface GarrisonMechanicConfig {
+  /** Where launched or dispatched troops physically emerge. */
+  spawnOrigin: GarrisonSpawnOrigin;
+  /** Whether trained troops wait for a manual launch or automatically dispatch toward the nearest enemy. */
+  deploymentPolicy: GarrisonDeploymentPolicy;
+  /** When true, each standing spawner trains persistent on-map defenders stationed around it. */
+  localDefenders: boolean;
+  /** Whole number 1..20: max persistent defenders per spawner (capped by the spawner's own `garrison`). */
+  localCapacity: number;
+  /** Thousandths of a cell (500..10_000): radius around the home spawner where defenders engage hostiles. */
+  guardRadius: number;
+  /** Whole number 1..1_000: melee damage per strike in 1v1 troop combat. */
+  meleeDamage: number;
+  /** Whole number 1..600: ticks between melee strikes. */
+  meleeTicks: number;
+  /** When true, mobilized/deployed defenders continue counting against their spawner's localCapacity until they die. */
+  consumeCapacityWhileDeployed: boolean;
+}
 /** Validated parameters for registered deterministic scenario mechanics. */
 export interface ScenarioMechanics {
   objective?: Objective;
   fire?: FireMechanicConfig;
+  garrisons?: GarrisonMechanicConfig;
 }
-export interface Config { map: MapDef; rules: Rules; content: Content; teams: number[]; spirits?: string[]; objective?: Objective; fire?: FireMechanicConfig; scenario?: ScenarioRef }
+export interface Config { map: MapDef; rules: Rules; content: Content; teams: number[]; spirits?: string[]; objective?: Objective; fire?: FireMechanicConfig; garrisons?: GarrisonMechanicConfig; scenario?: ScenarioRef }
 
 export type Action =
   | { type: 'build'; player: Player; tower: string; x: number; y: number }
@@ -184,10 +207,26 @@ export interface TowerFireState {
   burnTimer: number;
 }
 export interface Tower { uid: number; id: string; player: Player; cell: number; timer: number; /** 0 = standing */ demolish: number; hp?: number; fire?: TowerFireState }
-/** A troop is always on the edge from one cell to a neighbour; progress runs 0..CELL. */
-export interface Troop { uid: number; id: string; player: Player; /** whose castle it is marching on */ target: Player; hp: number; from: number; to: number; progress: number }
-/** A launched troop still waiting its turn to march out of the castle. */
-export interface Departure { id: string; target: Player }
+/** A troop is always on the edge from one cell to a neighbour (or stationary with `from === to`); progress runs 0..CELL. */
+export interface Troop {
+  uid: number;
+  id: string;
+  player: Player;
+  /** whose castle it is marching on */
+  target: Player;
+  hp: number;
+  from: number;
+  to: number;
+  progress: number;
+  /** Optional garrison defender fields; ONLY populated when `cfg.garrisons?.localDefenders` is enabled. */
+  homeTowerUid?: number;
+  role?: TroopRole;
+  stationCell?: number;
+  engagedWith?: number | null;
+  meleeTimer?: number;
+}
+/** A launched troop still waiting its turn to march out of the castle (or a spawner when `spawnOrigin` is `'spawner'`). */
+export interface Departure { id: string; target: Player; sourceTowerUid?: number }
 
 export type Refusal =
   | 'game-over' | 'knocked-out' | 'unknown-tower' | 'outside' | 'not-your-land' | 'near-enemy-castle' | 'occupied' | 'no-gold'
@@ -210,7 +249,9 @@ export type GameEvent =
   /** A building telegraphed an ignition, caught fire, or caught spread fire. */
   | { type: 'fire'; kind: 'telegraph' | 'ignite' | 'spread'; uid: number; cell: number }
   /** A burning building collapsed from fire damage. */
-  | { type: 'fire'; kind: 'destroyed'; uid: number; cell: number; player: Player };
+  | { type: 'fire'; kind: 'destroyed'; uid: number; cell: number; player: Player }
+  /** A melee blow landed in 1v1 troop combat (when local defensive garrisons are enabled). */
+  | { type: 'melee'; attacker: number; target: number; x: number; y: number };
 
 /** Everything per player is an array indexed by player number. */
 export interface State {

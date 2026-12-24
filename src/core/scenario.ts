@@ -28,6 +28,7 @@ import type {
   Config,
   Content,
   FireMechanicConfig,
+  GarrisonMechanicConfig,
   MachineDef,
   MapDef,
   MatchPresetId,
@@ -80,6 +81,12 @@ export const fireMechanicBounds = {
   burnTickInterval: [1, 36_000],
   burnDamage: [1, 10_000],
 } as const;
+export const garrisonMechanicBounds = {
+  localCapacity: [1, 20],
+  guardRadius: [500, 10_000],
+  meleeDamage: [1, 1_000],
+  meleeTicks: [1, 600],
+} as const;
 
 /**
  * Typed registry of deterministic gameplay mechanics a scenario pack may opt into.
@@ -109,6 +116,44 @@ export const mechanicRegistry = {
         spreadTicks: requireInt(fields.spreadTicks, fireMechanicBounds.spreadTicks, `${where}.spreadTicks`),
         burnTickInterval: requireInt(fields.burnTickInterval, fireMechanicBounds.burnTickInterval, `${where}.burnTickInterval`),
         burnDamage: requireInt(fields.burnDamage, fireMechanicBounds.burnDamage, `${where}.burnDamage`),
+      };
+    },
+  },
+  garrisons: {
+    description: 'Configurable troop spawn origin, deployment policy, and persistent on-map defensive garrisons.',
+    parse(value: unknown, where: string): GarrisonMechanicConfig {
+      const fields = objectAt(value, where);
+      checkKeys(fields, {
+        spawnOrigin: true,
+        deploymentPolicy: true,
+        localDefenders: true,
+        localCapacity: true,
+        guardRadius: true,
+        meleeDamage: true,
+        meleeTicks: true,
+        consumeCapacityWhileDeployed: true,
+      }, where);
+      if (fields.spawnOrigin !== 'castle' && fields.spawnOrigin !== 'spawner') {
+        throw new Error(`${where}.spawnOrigin must be "castle" or "spawner".`);
+      }
+      if (fields.deploymentPolicy !== 'manual' && fields.deploymentPolicy !== 'auto') {
+        throw new Error(`${where}.deploymentPolicy must be "manual" or "auto".`);
+      }
+      if (typeof fields.localDefenders !== 'boolean') {
+        throw new Error(`${where}.localDefenders must be true or false.`);
+      }
+      if (typeof fields.consumeCapacityWhileDeployed !== 'boolean') {
+        throw new Error(`${where}.consumeCapacityWhileDeployed must be true or false.`);
+      }
+      return {
+        spawnOrigin: fields.spawnOrigin,
+        deploymentPolicy: fields.deploymentPolicy,
+        localDefenders: fields.localDefenders,
+        localCapacity: requireInt(fields.localCapacity, garrisonMechanicBounds.localCapacity, `${where}.localCapacity`),
+        guardRadius: requireInt(fields.guardRadius, garrisonMechanicBounds.guardRadius, `${where}.guardRadius`),
+        meleeDamage: requireInt(fields.meleeDamage, garrisonMechanicBounds.meleeDamage, `${where}.meleeDamage`),
+        meleeTicks: requireInt(fields.meleeTicks, garrisonMechanicBounds.meleeTicks, `${where}.meleeTicks`),
+        consumeCapacityWhileDeployed: fields.consumeCapacityWhileDeployed,
       };
     },
   },
@@ -561,6 +606,7 @@ function parseMechanics(value: unknown, where: string): ScenarioMechanics {
   const out: ScenarioMechanics = {};
   if (Object.hasOwn(fields, 'objective')) out.objective = mechanicRegistry.objective.parse(fields.objective, `${where}.objective`);
   if (Object.hasOwn(fields, 'fire')) out.fire = mechanicRegistry.fire.parse(fields.fire, `${where}.fire`);
+  if (Object.hasOwn(fields, 'garrisons')) out.garrisons = mechanicRegistry.garrisons.parse(fields.garrisons, `${where}.garrisons`);
   return out;
 }
 
@@ -817,6 +863,9 @@ export function resolveScenarioConfig(
   }
   if (manifest.mechanics?.fire) {
     config.fire = { ...manifest.mechanics.fire };
+  }
+  if (manifest.mechanics?.garrisons) {
+    config.garrisons = { ...manifest.mechanics.garrisons };
   }
   if (manifest.id !== defaultScenarioId) {
     config.scenario = { id: manifest.id, version: manifest.version };

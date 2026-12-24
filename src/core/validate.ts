@@ -94,6 +94,35 @@ export function problems(config: Config): string[] {
       whole('fire mechanic', config.fire, ['ignitionTick', 'ignitionIntervalTicks', 'telegraphTicks', 'spreadTicks', 'burnTickInterval', 'burnDamage']);
     }
   }
+  if (config.garrisons !== undefined) {
+    const g = config.garrisons;
+    if (!g || typeof g !== 'object' || Array.isArray(g)) {
+      out.push('garrisons mechanic: must be an object with spawn origin, deployment policy, and defender parameters.');
+    } else {
+      if (g.spawnOrigin !== 'castle' && g.spawnOrigin !== 'spawner') {
+        out.push(`garrisons mechanic: "spawnOrigin" must be "castle" or "spawner" (it is ${JSON.stringify(g.spawnOrigin)}).`);
+      }
+      if (g.deploymentPolicy !== 'manual' && g.deploymentPolicy !== 'auto') {
+        out.push(`garrisons mechanic: "deploymentPolicy" must be "manual" or "auto" (it is ${JSON.stringify(g.deploymentPolicy)}).`);
+      }
+      if (typeof g.localDefenders !== 'boolean') {
+        out.push(`garrisons mechanic: "localDefenders" must be true or false (it is ${JSON.stringify(g.localDefenders)}).`);
+      }
+      if (typeof g.consumeCapacityWhileDeployed !== 'boolean') {
+        out.push(`garrisons mechanic: "consumeCapacityWhileDeployed" must be true or false (it is ${JSON.stringify(g.consumeCapacityWhileDeployed)}).`);
+      }
+      const inRange = (k: keyof typeof g, min: number, max: number) => {
+        const v = g[k];
+        if (!Number.isInteger(v) || (v as number) < min || (v as number) > max) {
+          out.push(`garrisons mechanic: "${k}" must be a whole number from ${min} to ${max} (it is ${JSON.stringify(v)}).`);
+        }
+      };
+      inRange('localCapacity', 1, 20);
+      inRange('guardRadius', 500, 10_000);
+      inRange('meleeDamage', 1, 1_000);
+      inRange('meleeTicks', 1, 600);
+    }
+  }
 
   const where = mapWhere(map);
   const width = map.rows[0]?.length ?? 0;

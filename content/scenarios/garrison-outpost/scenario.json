@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "id": "garrison-outpost",
+  "name": "Garrison Outpost (Local Spawning Experiment)",
+  "description": "Spawners deploy troops from their own exits and sustain persistent on-map defenders that intercept nearby foes in 1v1 melee combat.",
+  "maps": [
+    "rocky-pass"
+  ],
+  "content": {
+    "troops": {
+      "use": ["soldier", "knight"]
+    },
+    "towers": {
+      "use": ["archer", "barracks", "knight_hall"]
+    },
+    "spirits": {
+      "use": ["wisp", "mire"]
+    },
+    "terrain": {
+      "use": ["ground", "rock"]
+    },
+    "machines": {
+      "use": []
+    }
+  },
+  "mechanics": {
+    "objective": {
+      "kind": "elimination"
+    },
+    "garrisons": {
+      "spawnOrigin": "spawner",
+      "deploymentPolicy": "manual",
+      "localDefenders": true,
+      "localCapacity": 3,
+      "guardRadius": 2500,
+      "meleeDamage": 2,
+      "meleeTicks": 30,
+      "consumeCapacityWhileDeployed": true
+    }
+  }
+}
