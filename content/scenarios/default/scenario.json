@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "id": "default",
+  "name": "Standard",
+  "description": "The shared base game across every standard map, spirit, tower, troop, terrain kind and map machine.",
+  "maps": [
+    "rocky-pass",
+    "drowned-woods",
+    "three-crowns",
+    "four-crossroads"
+  ],
+  "content": {
+    "troops": {
+      "use": ["soldier", "knight"]
+    },
+    "towers": {
+      "use": ["archer", "barracks", "knight_hall"]
+    },
+    "spirits": {
+      "use": ["wisp", "mire"]
+    },
+    "terrain": {
+      "use": ["ground", "rock", "shallows", "deep", "causeway", "tree"]
+    },
+    "machines": {
+      "use": ["sluice"]
+    }
+  }
+}

@@ -8,6 +8,7 @@
  * must never import this file. src/net/ gets the map's id in messages instead.
  */
 import { type Choice, type Mode, defaultChoice, isMode, matchConfig, modes } from './config';
+import { scenarioProblemsIn } from './scenario';
 import { castleCells } from './sim';
 import type { Config, MapDef, MatchSettings } from './types';
 import { mapProblems, problems } from './validate';
@@ -16,6 +17,7 @@ import { mapProblems, problems } from './validate';
 export type MapFile = MapDef & { id: string; name: string; description: string; modes: string[] };
 
 const files = import.meta.glob<MapDef>('../../content/maps/*.json', { eager: true, import: 'default' });
+const scenarioFiles = import.meta.glob<unknown>('../../content/scenarios/*/scenario.json', { eager: true, import: 'default' });
 
 export const maps: Record<string, MapFile> = Object.fromEntries(
   Object.entries(files).map(([path, map]) => {
@@ -54,7 +56,7 @@ export const defaultConfig: Config = configFor(defaultChoice);
 
 export { type Choice, defaultChoice };
 
-/** Every mistake in content/: each map file, and each map played as each of its modes. Empty means all good. */
+/** Every mistake in content/: each map file, each map played as each of its modes, and every scenario pack. Empty means all good. */
 export function contentProblems(): string[] {
   const out = new Set<string>();
   for (const id of mapIds) {
@@ -63,5 +65,6 @@ export function contentProblems(): string[] {
     const playable = (map.modes ?? []).filter((m): m is Mode => supports(id, m));
     for (const mode of playable) for (const p of problems(matchConfig(map, mode))) out.add(p);
   }
+  for (const p of scenarioProblemsIn(scenarioFiles, maps)) out.add(p);
   return [...out];
 }
