@@ -25,8 +25,13 @@ export function problems(config: Config): string[] {
   for (const [id, t] of Object.entries(content.towers)) {
     const where = `content/towers.json → ${id}`;
     if (!t.label) out.push(`${where}: give it a "label", the name players see.`);
-    if (t.kind === 'shooter') whole(where, t, ['cost', 'range', 'fireTicks', 'damage']);
-    else if (t.kind === 'spawner') {
+    if (t.kind === 'shooter') {
+      whole(where, t, ['cost', 'range', 'fireTicks', 'damage']);
+      if (t.targeting !== undefined && t.targeting !== 'nearest' && t.targeting !== 'strongest') {
+        out.push(`${where}: "targeting" must be "nearest" or "strongest". Leave it out for nearest.`);
+      }
+    } else if (t.kind === 'spawner') {
+      if ('targeting' in t) out.push(`${where}: only shooters can have "targeting". Remove it from this spawner.`);
       whole(where, t, ['cost', 'spawnTicks', 'garrison']);
       if (!content.troops[t.troop]) out.push(`${where}: there is no troop called "${t.troop}" in content/troops.json.`);
     } else out.push(`${where}: "kind" must be "shooter" or "spawner".`);

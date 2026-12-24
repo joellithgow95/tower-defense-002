@@ -5,8 +5,9 @@
 export type Player = number;
 
 export interface TroopDef { label: string; health: number; /** thousandths of a cell per second */ speed: number; damage: number; bounty: number }
+export type TargetingStrategy = 'nearest' | 'strongest';
 export type TowerDef =
-  | { label: string; kind: 'shooter'; cost: number; /** thousandths of a cell */ range: number; fireTicks: number; damage: number }
+  | { label: string; kind: 'shooter'; cost: number; /** thousandths of a cell */ range: number; fireTicks: number; damage: number; /** Nearest if omitted; strongest means highest remaining health. */ targeting?: TargetingStrategy }
   /** A spawner trains its troop into your castle's garrison. Each one makes room for `garrison` more of that troop. */
   | { label: string; kind: 'spawner'; cost: number; troop: string; spawnTicks: number; garrison: number };
 export interface Rules {

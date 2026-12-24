@@ -45,6 +45,14 @@ Play it with `npm run dev`. Do you like it? Ask for adjustments until you do. Th
 
 > Run the checks, commit this, push my branch and open a pull request. Explain what each step does.
 
+## Try a different targeting behavior
+
+In `content/towers.json`, add `"targeting": "strongest"` to the Archer Tower's entry to make it aim at the enemy troop with the most remaining health. The default is `"nearest"`, which picks the closest enemy. Both can only shoot living enemy troops within range; ties go to the first troop in the game's existing troop list. Omit `targeting` to keep the default behavior.
+
+To create another targeting strategy, add its name to `TargetingStrategy` in `src/core/types.ts`, implement the selection in `selectTroopTarget` in `src/core/sim.ts`, and allow the name in `src/core/validate.ts`. Add a case to `tests/combat.test.ts` for who gets hit and how ties work. Keep comparisons in whole-number distance units. The separate `damageTroop` helper applies damage, awards a bounty for a kill and records the death event. The shot event draws the arrow, while the hit is immediate.
+
+A bug report already saves the tower definitions, so a replay uses the targeting choice of that match. A change to how an existing strategy behaves may require a replay version change; discuss that with Joel first.
+
 ## What happens next
 
 1. GitHub runs the checks on your PR automatically. A green tick means they passed; a red cross means something broke, so ask your agent to look at it.
