@@ -53,6 +53,17 @@ To create another targeting strategy, add its name to `TargetingStrategy` in `sr
 
 A bug report already saves the tower definitions, so a replay uses the targeting choice of that match. A change to how an existing strategy behaves may require a replay version change; discuss that with Joel first.
 
+## Try an art change
+
+The shapes you see are separate from the rules of the game. A **model** is the visible shape of a tower, troop or spirit. A **theme** chooses which model to use for each content ID (the name the game uses internally, such as `archer`).
+
+1. Start `npm run dev` and open the address it prints. Start a match and build an Archer Tower.
+2. Open the same address with `?theme=preview` added to the end, for example `http://localhost:5173/?theme=preview`. Build that tower again. You'll see a square watchtower instead of the round one. Remove the parameter to return to the usual look.
+3. Open `src/game/models.ts` with your agent. Find `towerModels`, where the models are named for their shapes, and `previewModelTheme`, which maps `archer` to `square-watchtower`. Ask your agent to change the shape or colours of that model. Leave the player colour on the roof so everyone can see who owns it.
+4. Save and try the preview again. When you're happy with your art, ask your agent to run `npm run check` and send the change for review.
+
+To draw a model for new content, give the shape its own model name in `towerModels`, `troopModels` or `spiritModels`, then map the content ID to that name in `defaultModelTheme`. Unmapped towers and troops appear as coloured blocks, and unmapped spirits appear as lights. Models can be shared by multiple content IDs. Loading a different theme affects only the picture on your screen, so players in an online room can use different themes and still play the same match.
+
 ## What happens next
 
 1. GitHub runs the checks on your PR automatically. A green tick means they passed; a red cross means something broke, so ask your agent to look at it.
