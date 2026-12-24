@@ -5,6 +5,7 @@
  * so this file needs no map or scenario files.
  */
 import { createBot } from '../core/bot';
+import { withMapSeed } from '../core/mapgen';
 import { SCENARIO_VERSION, defaultScenarioId } from '../core/scenario';
 import { withSpirits } from '../core/sim';
 import { Match, fingerprint } from '../core/match';
@@ -64,7 +65,7 @@ export class Lockstep {
     }
     const availableSpirits = Object.keys(config.content.spirits);
     const spirits = start.spirits.map((id, p) => (Object.hasOwn(config.content.spirits, id) ? id : availableSpirits[p % availableSpirits.length]));
-    this.config = withSpirits(config, spirits);
+    this.config = withMapSeed(withSpirits(config, spirits), start.seed);
     this.match = new Match(this.config);
     // Empty seats are bots. Every browser runs the same bots with the same seed, so their moves match too.
     this.bots = start.humans.flatMap((human, p) => (human ? [] : [createBot(p, start.seed + p)]));

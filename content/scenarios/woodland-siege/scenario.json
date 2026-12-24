@@ -4,7 +4,13 @@
   "name": "Woodland Siege (Fire Experiment)",
   "description": "Wooden towers and spawners can catch fire and spread flames orthogonally. Build Stone Towers as firebreaks to shield your maze.",
   "maps": [
-    { "id": "rocky-pass", "modes": ["duel"] }
+    "rocky-pass",
+    "courtyard-clash",
+    "shattered-quarry",
+    "floodplain-crossing",
+    "drowned-woods",
+    "three-crowns",
+    "four-crossroads"
   ],
   "content": {
     "troops": {
@@ -51,10 +57,10 @@
       }
     },
     "terrain": {
-      "use": ["ground", "rock"]
+      "use": ["ground", "rock", "shallows", "deep", "causeway", "tree"]
     },
     "machines": {
-      "use": []
+      "use": ["sluice"]
     }
   },
   "mechanics": {

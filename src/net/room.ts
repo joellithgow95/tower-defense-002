@@ -249,6 +249,14 @@ function cleanAction(a: Action, player: number): Action | null {
     const x = int(a.x), y = int(a.y);
     return x === null || y === null ? null : { type: 'sell', player, x, y };
   }
+  if (a.type === 'repair') {
+    const x = int(a.x), y = int(a.y);
+    return x === null || y === null ? null : { type: 'repair', player, x, y };
+  }
+  if (a.type === 'place-base') {
+    const x = int(a.x), y = int(a.y);
+    return x === null || y === null ? null : { type: 'place-base', player, x, y };
+  }
   if (a.type === 'launch') {
     const target = int(a.target);
     return target === null ? null : { type: 'launch', player, target };
@@ -273,6 +281,26 @@ function cleanAction(a: Action, player: number): Action | null {
     if (a.x === undefined && a.y === undefined) return { type: 'avatar-ability', player };
     const x = int(a.x), y = int(a.y);
     return x === null || y === null ? null : { type: 'avatar-ability', player, x, y };
+  }
+  if (a.type === 'avatar-power') {
+    return { type: 'avatar-power', player };
+  }
+  if (a.type === 'spawner-rally') {
+    const x = int(a.x), y = int(a.y);
+    if (x === null || y === null) return null;
+    const out: Extract<Action, { type: 'spawner-rally' }> = { type: 'spawner-rally', player, x, y };
+    if (a.destX !== undefined || a.destY !== undefined) {
+      const destX = int(a.destX), destY = int(a.destY);
+      if (destX === null || destY === null) return null;
+      out.destX = destX;
+      out.destY = destY;
+    }
+    if (a.target !== undefined) {
+      const target = int(a.target);
+      if (target === null) return null;
+      out.target = target;
+    }
+    return out;
   }
   if (a.type === 'garrison-order') {
     if (a.order !== 'defend' && a.order !== 'rally' && a.order !== 'assault') return null;

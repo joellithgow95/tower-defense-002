@@ -6,7 +6,7 @@ import { configFor, defaultChoice, defaultConfig, maps } from '../src/core/maps'
 import { Match, fingerprint, runReplay } from '../src/core/match';
 import { SCENARIO_VERSION, parseScenarioManifest } from '../src/core/scenario';
 import { configForScenario, isScenario, scenarioIds, scenarioProblems, scenarioTheme } from '../src/core/scenarios';
-import { createMatch, garrisonRoom, step } from '../src/core/sim';
+import { CELL, DOUSE_BURNING_TICKS, DOUSE_TELEGRAPH_TICKS, createMatch, garrisonRoom, step } from '../src/core/sim';
 import type { Config, FireMechanicConfig, GameEvent, MapDef } from '../src/core/types';
 import { problems } from '../src/core/validate';
 import { Lockstep } from '../src/net/lockstep';
@@ -74,7 +74,7 @@ describe('fire mechanic: isolated wood building lifecycle', () => {
 
     const cell = 1 * s.width + 3;
     expect(log).toEqual([
-      { tick: 10, event: { type: 'fire', kind: 'telegraph', uid: 1, cell } },
+      { tick: 10, event: { type: 'fire', kind: 'telegraph', uid: 1, cell, source: 'storm' } },
       { tick: 13, event: { type: 'fire', kind: 'ignite', uid: 1, cell } },
       { tick: 25, event: { type: 'fire', kind: 'destroyed', uid: 1, cell, player: 0 } },
     ]);
@@ -221,44 +221,220 @@ describe('fire mechanic: route reopening and destroyed-building policy', () => {
     expect(s.troops[0].to).toBe(breachCell);
   });
 
-  it('trims excess garrison when a burning spawner collapses and grants no refund if fire destroys a tower mid-demolish', () => {
+  it('refuses selling a burning tower, trims excess garrison on collapse, and grants no refund if fire destroys a tower mid-demolish', () => {
     const cfg = fireTestConfig(
       [
         { player: 0, id: 'barracks', x: 2, y: 1 }, // uid 1: health 18, garrison 5
         { player: 0, id: 'barracks', x: 6, y: 1 }, // uid 2: health 18, garrison 5 (far away, won't catch spread)
       ],
-      { ignitionTick: 2, ignitionIntervalTicks: 500, telegraphTicks: 1, spreadTicks: 500, burnTickInterval: 2, burnDamage: 6 },
+      { ignitionTick: 2, ignitionIntervalTicks: 500, telegraphTicks: 2, spreadTicks: 500, burnTickInterval: 2, burnDamage: 6 },
     );
-    cfg.rules.demolishTicks = 20; // Longer than burn duration (3 ticks telegraph + 6 ticks burn = 9 ticks).
+    cfg.rules.demolishTicks = 20; // Longer than burn duration.
     const s = createMatch(cfg);
+    // Stand within spirit reach of uid 1 at (2, 1).
+    s.spirits[0].x = 2 * CELL;
+    s.spirits[0].y = 1 * CELL;
     s.garrison[0].soldier = 8; // 8 waiting troops across 2 barracks (room = 10).
     expect(garrisonRoom(s, cfg, 0, 'soldier')).toBe(10);
 
-    // Tick 2: uid 1 telegraphs; tick 3: uid 1 ignites.
+    // Tick 2: uid 1 telegraphs.
     step(s, cfg);
     step(s, cfg);
-    step(s, cfg);
-    expect(s.towers[0].fire?.phase).toBe('burning');
+    expect(s.towers[0].fire?.phase).toBe('telegraph');
 
-    // Player starts selling uid 1 while it is already burning (demolish = 20).
+    // Selling is still allowed during telegraph, and starts demolish countdown while fire keeps ticking.
     step(s, cfg, [{ type: 'sell', player: 0, x: 2, y: 1 }]);
     expect(s.towers[0].demolish).toBe(19);
+    // Step spirit away so it does not actively douse the tower while we verify collapse overrides demolish refund.
+    s.spirits[0].x = 0;
+    s.spirits[0].y = 2 * CELL;
     const goldBeforeCollapse = s.gold[0];
 
-    // Advance until fire destroys uid 1 (burn ticks at 5, 7, 9 -> hp drops 18 -> 12 -> 6 -> 0 at tick 9, well before demolish completes).
+    // Advance until fire ignites and destroys uid 1 well before demolish completes.
     let destroyed = false;
-    for (let i = 0; i < 10; i++) {
+    for (let i = 0; i < 14; i++) {
       for (const e of step(s, cfg)) {
         if (e.type === 'fire' && e.kind === 'destroyed' && e.uid === 1) destroyed = true;
       }
     }
     expect(destroyed).toBe(true);
     expect(s.towers.map((t) => t.uid)).toEqual([2]);
-    // No refund was paid even though sell had been initiated.
+    // No refund was paid even though sell had been initiated before ignition.
     expect(s.gold[0]).toBe(goldBeforeCollapse);
     // Excess garrison trimmed from 8 down to remaining garrisonRoom (5).
     expect(garrisonRoom(s, cfg, 0, 'soldier')).toBe(5);
     expect(s.garrison[0].soldier).toBe(5);
+
+    // Once a tower is actively burning, selling it is refused with 'burning'.
+    const burnCfg = fireTestConfig(
+      [{ player: 0, id: 'archer', x: 2, y: 1 }],
+      { ignitionTick: 2, ignitionIntervalTicks: 500, telegraphTicks: 1, spreadTicks: 500, burnTickInterval: 10, burnDamage: 2 },
+    );
+    const sb = createMatch(burnCfg);
+    step(sb, burnCfg);
+    step(sb, burnCfg);
+    step(sb, burnCfg);
+    expect(sb.towers[0].fire?.phase).toBe('burning');
+    sb.spirits[0].x = 2 * CELL;
+    sb.spirits[0].y = 1 * CELL;
+    const refused = step(sb, burnCfg, [{ type: 'sell', player: 0, x: 2, y: 1 }]);
+    expect(refused).toContainEqual({ type: 'refused', action: { type: 'sell', player: 0, x: 2, y: 1 }, reason: 'burning' });
+    expect(sb.towers[0].demolish).toBe(0);
+  });
+
+  it('lets a walking spirit within reach suppress and extinguish a telegraphing or burning friendly tower', () => {
+    const cfg = fireTestConfig(
+      [{ player: 0, id: 'archer', x: 3, y: 1 }],
+      { ignitionTick: 2, ignitionIntervalTicks: 500, telegraphTicks: 5, spreadTicks: 3, burnTickInterval: 2, burnDamage: 4 },
+    );
+    // 1. Snuff out a telegraphing ember in DOUSE_TELEGRAPH_TICKS without letting it ignite.
+    const s1 = createMatch(cfg);
+    step(s1, cfg);
+    step(s1, cfg);
+    expect(s1.towers[0].fire?.phase).toBe('telegraph');
+    s1.spirits[0].x = 3 * CELL;
+    s1.spirits[0].y = 1 * CELL;
+    let extinguished = false;
+    for (let i = 0; i < DOUSE_TELEGRAPH_TICKS; i++) {
+      for (const e of step(s1, cfg)) {
+        if (e.type === 'fire' && e.kind === 'extinguished' && e.uid === 1) extinguished = true;
+      }
+    }
+    expect(extinguished).toBe(true);
+    expect(s1.towers[0].fire).toBeUndefined();
+    expect(s1.towers[0].hp).toBe(12);
+
+    // 2. Extinguish an actively burning tower in DOUSE_BURNING_TICKS while suppressing burn damage.
+    const s2 = createMatch(cfg);
+    for (let i = 0; i < 8; i++) step(s2, cfg);
+    expect(s2.towers[0].fire?.phase).toBe('burning');
+    const hpWhenDouseStarts = s2.towers[0].hp!;
+    s2.spirits[0].x = 3 * CELL;
+    s2.spirits[0].y = 1 * CELL;
+    let extinguishedBurning = false;
+    for (let i = 0; i < DOUSE_BURNING_TICKS; i++) {
+      for (const e of step(s2, cfg)) {
+        if (e.type === 'fire' && e.kind === 'extinguished' && e.uid === 1) extinguishedBurning = true;
+      }
+    }
+    expect(extinguishedBurning).toBe(true);
+    expect(s2.towers[0].fire).toBeUndefined();
+    expect(s2.towers[0].hp).toBe(hpWhenDouseStarts);
+
+    // 3. One firefighting stream at a time: standing between two adjacent burning towers only douses the closer one first!
+    const cfgTwo = fireTestConfig(
+      [
+        { player: 0, id: 'archer', x: 3, y: 1 },
+        { player: 0, id: 'archer', x: 4, y: 1 },
+      ],
+      { ignitionTick: 9999, ignitionIntervalTicks: 9999, telegraphTicks: 5, spreadTicks: 60, burnTickInterval: 20, burnDamage: 1 },
+    );
+    const sTwo = createMatch(cfgTwo);
+    sTwo.towers[0].fire = { phase: 'burning', timer: 0, spreadTimer: 60, burnTimer: 20 };
+    sTwo.towers[1].fire = { phase: 'burning', timer: 0, spreadTimer: 60, burnTimer: 20 };
+    // Stand closer to tower 0 at (3,1) while still within reach of tower 1 at (4,1).
+    sTwo.spirits[0].x = 3 * CELL;
+    sTwo.spirits[0].y = 1 * CELL;
+    for (let i = 0; i < 10; i++) step(sTwo, cfgTwo);
+    expect(sTwo.towers[0].fire?.douse).toBeGreaterThan(0);
+    expect(sTwo.towers[1].fire?.douse).toBeUndefined();
+
+    // 4. Firestorm warns a scatter of red danger tiles first, with only a subset actually struck on impact.
+    const stormCfg = fireTestConfig(
+      [{ player: 0, id: 'archer', x: 3, y: 1 }],
+      { ignitionTick: 2, ignitionIntervalTicks: 100, telegraphTicks: 3, spreadTicks: 50, burnTickInterval: 50, burnDamage: 1 },
+    );
+    const sStorm = createMatch(stormCfg);
+    step(sStorm, stormCfg);
+    const warnEvents = step(sStorm, stormCfg);
+    const warn = warnEvents.find((e) => e.type === 'firestorm-warning');
+    expect(warn).toBeDefined();
+    expect(sStorm.fireStorm).toBeDefined();
+    expect(sStorm.fireStorm!.warningCells.length).toBeGreaterThan(sStorm.fireStorm!.strikeCells.length);
+    let impacted = false;
+    for (let i = 0; i < 3; i++) {
+      for (const e of step(sStorm, stormCfg)) {
+        if (e.type === 'firestorm-impact') impacted = true;
+      }
+    }
+    expect(impacted).toBe(true);
+    expect(sStorm.fireStorm).toBeUndefined();
+    // Struck open-ground cells burst into ground fires that burn troops crossing them and can be doused by walking spirits!
+    expect(sStorm.groundFires?.length).toBeGreaterThan(0);
+    const gfCell = sStorm.groundFires![0].cell;
+    sStorm.troops.push({
+      uid: sStorm.nextUid++,
+      id: 'soldier',
+      player: 1,
+      target: 0,
+      hp: 6,
+      from: gfCell,
+      to: gfCell,
+      progress: 0,
+    });
+    const burnEvents: GameEvent[] = [];
+    for (let i = 0; i < 25; i++) {
+      burnEvents.push(...step(sStorm, stormCfg));
+    }
+    expect(burnEvents.some((e) => e.type === 'ground-fire-burn' && e.cell === gfCell)).toBe(true);
+    // Once no burning tower is in reach, a walking spirit within reach extinguishes ground fire cleanly.
+    delete sStorm.towers[0].fire;
+    sStorm.spirits[0].x = (gfCell % sStorm.width) * CELL;
+    sStorm.spirits[0].y = Math.floor(gfCell / sStorm.width) * CELL;
+    for (let i = 0; i < 60; i++) step(sStorm, stormCfg);
+    expect(sStorm.groundFires?.some((g) => g.cell === gfCell) ?? false).toBe(false);
+  });
+
+  it('lets garrison defenders first-respond to nearby fires and snap spawner guard flags onto burning friendly towers', () => {
+    const cfg = fireTestConfig(
+      [
+        { player: 0, id: 'barracks', x: 2, y: 2 },
+        { player: 0, id: 'archer', x: 7, y: 2 },
+      ],
+      { ignitionTick: 9999, ignitionIntervalTicks: 9999, telegraphTicks: 60, spreadTicks: 60, burnTickInterval: 60, burnDamage: 1 },
+    );
+    cfg.garrisons = {
+      spawnOrigin: 'spawner',
+      deploymentPolicy: 'manual',
+      localDefenders: true,
+      localCapacity: 2,
+      guardRadius: 2000,
+      meleeDamage: 2,
+      meleeTicks: 30,
+      consumeCapacityWhileDeployed: true,
+    };
+    const barracksDef = cfg.content.towers.barracks;
+    if (barracksDef.kind === 'spawner') barracksDef.spawnTicks = 10;
+    const s = createMatch(cfg);
+    // Keep walking spirit far away in cursor mode so only garrison troops can fight fires.
+    s.spirits[0].mode = 'cursor';
+    // Train 2 defenders at the barracks.
+    for (let i = 0; i < 40; i++) {
+      step(s, cfg);
+      if (s.troops.length >= 2) break;
+    }
+    expect(s.troops.length).toBeGreaterThanOrEqual(2);
+
+    // Ignite the distant archer at (7,2) — outside auto-response range (5 cells away from barracks).
+    const archer = s.towers.find((t) => t.id === 'archer')!;
+    archer.fire = { phase: 'burning', timer: 0, spreadTimer: 60, burnTimer: 60 };
+
+    // Clicking directly on the burning friendly archer snaps the guard flag to an adjacent walkable tile!
+    const rallyEvents = step(s, cfg, [{ type: 'spawner-rally', player: 0, x: 2, y: 2, destX: 7, destY: 2 }]);
+    expect(rallyEvents).toContainEqual(expect.objectContaining({ type: 'spawner-rally', player: 0, uid: 1 }));
+    const barracks = s.towers.find((t) => t.id === 'barracks')!;
+    expect(barracks.rallyCell).toBeDefined();
+    expect(barracks.rallyCell).not.toBe(archer.cell);
+
+    // Garrison defenders march over and extinguish the burning archer without spirit help.
+    let extinguished = false;
+    for (let i = 0; i < 400 && !extinguished; i++) {
+      for (const e of step(s, cfg)) {
+        if (e.type === 'fire' && e.kind === 'extinguished' && e.uid === archer.uid) extinguished = true;
+      }
+    }
+    expect(extinguished).toBe(true);
+    expect(archer.fire).toBeUndefined();
   });
 
   it('handles burning towers owned by a knocked-out player cleanly without crashing', () => {

@@ -4,7 +4,8 @@
  * match only as far as the room's server has confirmed, so every browser sees the same game.
  */
 import { createBot } from '../core/bot';
-import { content, isMode, modes } from '../core/config';
+import { content, defaultMatchSettings, isMode, modes, parseMatchSettings } from '../core/config';
+import { withMapSeed } from '../core/mapgen';
 import { type Choice, contentProblems, defaultChoice, mapFor } from '../core/maps';
 import { Match, fingerprint } from '../core/match';
 import {
@@ -19,9 +20,9 @@ import {
   scenarioSupports,
   scenarioTheme,
 } from '../core/scenarios';
-import { CELL, TICKS_PER_SECOND, alive, checkBuild, defaultSpirits, enemies, inReach, players, withSpirits, withinReach } from '../core/sim';
+import { CELL, TICKS_PER_SECOND, alive, avatarAttackTarget, avatarAttackTowerTarget, avatarIgniteTarget, avatarPowerFor, checkBuild, checkPlaceBase, defaultSpirits, enemies, garrisonRoom, hasBase, inReach, players, spawnerLocalCap, withSpirits, withinReach } from '../core/sim';
 import spiritContent from '../../content/spirits.json';
-import type { Action, Config, GameEvent, Player, Refusal, SpiritDef, SpiritMode, State } from '../core/types';
+import type { Action, Config, GameEvent, MatchSettings, Player, Refusal, SpiritDef, SpiritMode, State } from '../core/types';
 import { Lockstep, ONLINE_RACE_BEHIND, paceOnline } from '../net/lockstep';
 import { MAX_NAME, type ServerMessage } from '../net/protocol';
 import { BACK_BUTTON, BUTTON_LABELS, SELECT_BUTTON, SETTINGS_BUTTON, defaults, loadPreferences, type ControllerPreferences } from './controller-preferences';
@@ -33,6 +34,8 @@ import { createMapPicker } from './map-picker';
 import { createMenu, readInvite, type MenuScreen } from './menu';
 import { PLAYER_COLORS, type ModelTheme, modelThemeFor } from './models';
 import { ROOM_CODE, connect, newRoomCode } from './online';
+import { createSetupScreen } from './setup-screen';
+import { playActionTick, playAvatarDeath, playAvatarIgnite, playAvatarRespawn, playAvatarStrike, playBasePlaced, playEmbodyEnter, playEmbodyExit, playExtinguish, playFireWarning, playFloodSurge, playFloodWarn, playQuake, playRepair, playWildfire, unlockSfx } from './sfx';
 import { type LocalSpirit, createView } from './view';
 
 const $ = (id: string) => document.getElementById(id)!;
@@ -46,10 +49,24 @@ const canvas = $('board') as HTMLCanvasElement;
 }
 
 const urlTheme = new URLSearchParams(location.search).get('theme');
+const urlFp = new URLSearchParams(location.search).get('fp') === '1';
 const themeFor = (scenarioId: string): ModelTheme =>
   modelThemeFor(urlTheme, isScenario(scenarioId) ? scenarioTheme(scenarioId) : undefined);
 
 const view = createView(canvas, themeFor(defaultScenarioId));
+let experimentalFirstPerson = urlFp;
+try {
+  if (!urlFp && localStorage.getItem('experimentalFirstPerson') === 'true') experimentalFirstPerson = true;
+} catch { /* default off */ }
+view.setFirstPersonEnabled(experimentalFirstPerson);
+const fpToggle = $('options-first-person') as HTMLInputElement;
+fpToggle.checked = experimentalFirstPerson;
+fpToggle.onchange = () => {
+  experimentalFirstPerson = fpToggle.checked;
+  view.setFirstPersonEnabled(experimentalFirstPerson);
+  if (!experimentalFirstPerson) exitFpPointerLock();
+  try { localStorage.setItem('experimentalFirstPerson', String(experimentalFirstPerson)); } catch { /* ignore */ }
+};
 const gamepad = createSingleGamepadInput();
 const controllers = createLocalControllers();
 const settings = createControllerSettings($('controller-settings') as HTMLDialogElement, suspendControllers);
@@ -92,6 +109,9 @@ let localScenario: string = defaultScenarioId;
 let activeScenario: string = defaultScenarioId;
 let soloChoice = defaultChoice;
 let localChoice: Choice = { map: mapFor('fourWay'), mode: 'fourWay' };
+let soloSettings: MatchSettings = { ...defaultMatchSettings, freeBasePlacement: true };
+let localSettings: MatchSettings = { ...defaultMatchSettings, freeBasePlacement: true };
+let activeSettings: MatchSettings = structuredClone(soloSettings);
 let choice: Choice = defaultChoice, config: Config = configForScenario(defaultScenarioId, choice);
 let match: Match = new Match(config);
 let bots: ((s: State, cfg: Config) => Action[])[] = [], paused = false, queued: Action[] = [];
@@ -99,6 +119,9 @@ let target: Player = -1;
 let selected = Object.keys(content.towers)[0];
 type Cell = { x: number; y: number };
 let hover: Cell | null = null;
+let selectedSpawnerUid: number | null = null;
+let draggingSpawner = false;
+let spawnerPressWasSelected = false;
 let messageUntil = 0;
 let controllerActive = false;
 let cursor: Cell = { x: 0, y: 0 };
@@ -119,6 +142,8 @@ let padHeld: Dir = { x: 0, y: 0 };
 /** Mouse walking: while a button is held in walk mode, the body walks toward the pointer. */
 let mouseWalk: { x: number; y: number } | null = null;
 let mouseHeld: Dir = { x: 0, y: 0 };
+let lastFpPointer: { x: number; y: number } | null = null;
+let fpEdgeTurn = 0;
 let sentHeld: Dir = { x: 0, y: 0 };
 const STILL: Dir = { x: 0, y: 0 };
 const WALK_KEYS: Record<string, Dir> = {
@@ -141,6 +166,7 @@ function showScreen(next: MenuScreen | null, focusId?: string) {
   controllerHelp.hidden = next !== null;
   $('message').textContent = '';
   hover = null;
+  selectedSpawnerUid = null;
   controllerActive = false;
   suspendControllers();
   menu.show(next, focusId);
@@ -161,7 +187,7 @@ const reasons = (): Record<Refusal, string> => ({
   'bad-target': 'You can only attack an enemy castle that is still standing.',
   'not-in-kit': 'Your spirit\'s followers can\'t build that.',
   'needs-walk': 'Walk to do that (Q).',
-  'out-of-reach': 'Walk closer, or fly as the wisp (Q): that is out of your spirit\'s reach.',
+  'out-of-reach': 'Walk closer: that is out of your spirit\'s reach.',
   'bad-move': 'That move is not allowed.',
   'cant-build-here': 'Nothing can be built there: not on rock, deep water, a causeway or a drowned tree.',
   'no-machine': 'There is no wheel there to turn.',
@@ -173,6 +199,9 @@ const reasons = (): Record<Refusal, string> => ({
   'needs-spirit': 'Return to overhead spirit mode to build or sell.',
   'on-cooldown': 'That avatar action is still cooling down.',
   'no-target': 'There is no valid target in range.',
+  burning: 'You cannot do that while the building is burning — douse it first!',
+  'full-health': 'That building is already at full health.',
+  'needs-base': 'Plant your castle first — walk to your spot and click (or press E).',
 });
 
 function say(text: string, seconds = 2.5) {
@@ -189,7 +218,8 @@ function name(p: Player) {
 }
 const colorOf = (p: Player) => `#${PLAYER_COLORS[p].toString(16).padStart(6, '0')}`;
 /** Enemies you can still attack; none once your own castle has fallen, or while you watch. */
-const foes = (s: State, player: Player = me) => (player >= 0 && alive(s, player) ? players(s).filter((p) => alive(s, p) && enemies(s, player, p)) : []);
+const foes = (s: State, player: Player = me) =>
+  (player >= 0 && alive(s, player) && hasBase(s, player) ? players(s).filter((p) => alive(s, p) && hasBase(s, p) && enemies(s, player, p)) : []);
 
 /** Aim at the next standing enemy after the current one. */
 function cycleTarget() {
@@ -248,12 +278,43 @@ function show(next: Match, nextConfig: Config, nextTheme: ModelTheme = themeFor(
   showKit();
   $('embodiment-controls').hidden = local || !config.embodiment;
   $('avatar-ability').hidden = local || config.embodiment?.ability !== 'ignite';
-  $('garrison-controls').hidden = local || !config.garrisons?.localDefenders;
+  $('avatar-power').hidden = local || !avatarPowerFor(match.state, config, Math.max(me, 0));
+  $('repair').hidden = local || !Object.values(config.content.towers).some((t) => t.health !== undefined);
+  $('launch').replaceChildren(
+    config.garrisons?.localDefenders ? 'Assault ' : 'Launch ',
+    Object.assign(document.createElement('kbd'), { textContent: 'Space' }),
+  );
   cursor = { x: home % width, y: Math.floor(home / width) };
   if (controllerActive) hover = cursor;
   hoverCheckKey = '';
+  selectedSpawnerUid = null;
   view.reset(match.state, config, nextTheme);
   buildBadges();
+}
+
+function matchHint(online: boolean) {
+  if (config.basePlacement && me >= 0 && !hasBase(match.state, me)) {
+    return 'Scout the map! Walk to your favorite spot and click (or press E) to plant your castle — economy & building begin the instant you plant!';
+  }
+  const aim = foes(match.state).length > 1 ? ' Click an enemy castle (or press T) to pick who to attack.' : '';
+  if (config.embodiment && config.garrisons?.localDefenders) {
+    const ignite = config.embodiment.ability === 'ignite' ? ', G ignites wood' : '';
+    const power = me >= 0 ? avatarPowerFor(match.state, config, me) : null;
+    const powerHint = power ? `, E unleashes ${power.label}` : '';
+    return `Press V to embody (F strikes${ignite}${powerHint}). Click any Barracks/Hall to set its guard flag or stream-assault an enemy castle.${aim}`;
+  }
+  if (config.garrisons?.localDefenders) {
+    return `Click any of your spawners to plant its guard flag anywhere on the map (or click an enemy castle to stream-assault). Space launches all defenders.${aim}`;
+  }
+  if (config.embodiment) {
+    const ignite = config.embodiment.ability === 'ignite' ? ', G ignites enemy wood' : '';
+    return `Press V to embody your avatar (F strikes enemy troops${ignite}). Space launches your troops.${aim}`;
+  }
+  if (config.fire) {
+    return `Wooden buildings catch and spread fire — build Stone Towers as firebreaks! Space launches your troops.${aim}`;
+  }
+  if (online) return `Go! Space launches your troops; walk next to a building to sell it (X).${aim}`;
+  return `You are the ${spiritLabel(0)}. Walk with WASD, the arrows or by holding the mouse button. Build next to you (or press Q to fly as a wisp), and walk close to sell (X). Space launches your troops.${aim}`;
 }
 
 function restart(next: Choice = choice) {
@@ -263,16 +324,15 @@ function restart(next: Choice = choice) {
     return;
   }
   choice = next;
-  const seed = Date.now();
-  const nextConfig = spiritConfig(choice);
+  const seed = (Date.now() ^ Math.floor(Math.random() * 0x7fffffff)) >>> 0;
+  const nextConfig = withMapSeed(spiritConfig(choice), seed);
   show(new Match(nextConfig), nextConfig, themeFor(activeScenario));
   bots = players(match.state).map((p) => createBot(p, seed + p));
   queued = [];
   owed = 0;
   paused = false;
   if (local) { say(''); return; }
-  const aim = foes(match.state).length > 1 ? ' Click an enemy castle (or press T) to pick who to attack.' : '';
-  say(`You are the ${spiritLabel(0)}. Walk with WASD, the arrows or by holding the mouse button. Build next to you, or press Q to fly as a wisp and build anywhere on your land (blue). Space launches your troops.${aim}`, 10);
+  say(matchHint(false), 10);
 }
 
 function spiritsFor(scenarioId: string): Record<string, SpiritDef> {
@@ -284,9 +344,11 @@ function defaultSpiritsFor(spirits: Record<string, SpiritDef>, count: number): s
   return defaultSpirits(count).map((id, p) => (Object.hasOwn(spirits, id) ? id : available[p % available.length]));
 }
 
-/** A mode's config with this screen's spirit choices: yours offline, each seat's in local multiplayer. */
-function spiritConfig(next: Choice, scenarioId: string = activeScenario): Config {
-  const base = configForScenario(scenarioId, next);
+/** A mode's config with this screen's spirit and match settings: yours offline, each seat's in local multiplayer. */
+function spiritConfig(next: Choice, scenarioId: string = activeScenario, matchSettings: MatchSettings = activeSettings): Config {
+  let base: Config;
+  try { base = configForScenario(scenarioId, next, matchSettings); }
+  catch { base = configForScenario(scenarioId, next); }
   const spirits = defaultSpiritsFor(base.content.spirits, base.teams.length);
   if (local) localSpirits.forEach((id, p) => { if (p < spirits.length && Object.hasOwn(base.content.spirits, id)) spirits[p] = id; });
   else if (Object.hasOwn(base.content.spirits, mySpirit)) spirits[0] = mySpirit;
@@ -351,43 +413,22 @@ function populateScenarios(select: HTMLSelectElement) {
   );
 }
 
-const setupScenarioSelect = $('scenario') as HTMLSelectElement;
-populateScenarios(setupScenarioSelect);
-const setupPicker = createMapPicker($('map') as HTMLSelectElement, $('mode') as HTMLSelectElement, preview, scenarioChoices(defaultScenarioId));
-
-const spiritSelect = $('spirit') as HTMLSelectElement;
 const spiritOptions = (select: HTMLSelectElement, spirits: Record<string, SpiritDef>) => {
   select.replaceChildren(
     ...Object.entries(spirits).map(([id, sp]) => Object.assign(new Option(sp.label, id), { title: `${sp.about} ${sp.passive}` })),
   );
 };
-spiritOptions(spiritSelect, spiritList);
 try { const saved = localStorage.getItem('spirit'); if (saved && Object.hasOwn(spiritList, saved)) mySpirit = saved; } catch { /* use the default */ }
-spiritSelect.value = mySpirit;
-spiritSelect.onchange = () => {
-  mySpirit = spiritSelect.value;
-  try { localStorage.setItem('spirit', mySpirit); } catch { /* private window: just don't remember */ }
-  preview(choice);
-};
 
-function syncSetupScenario(nextScenario: string) {
-  activeScenario = isScenario(nextScenario) ? nextScenario : defaultScenarioId;
-  setupScenarioSelect.value = activeScenario;
-  setupPicker.setChoices(scenarioChoices(activeScenario));
-  const spirits = spiritsFor(activeScenario);
-  spiritOptions(spiritSelect, spirits);
-  if (!Object.hasOwn(spirits, mySpirit)) mySpirit = Object.keys(spirits)[0];
-  spiritSelect.value = mySpirit;
-}
-
-setupScenarioSelect.onchange = () => {
-  syncSetupScenario(setupScenarioSelect.value);
-  const available = scenarioChoices(activeScenario);
-  const nextChoice = scenarioSupports(activeScenario, choice.map, choice.mode)
-    ? choice
-    : (local ? available.find((c) => modes[c.mode].teams.length > 2) : undefined) ?? scenarioDefaultChoice(activeScenario);
-  preview(nextChoice);
-};
+const setupScreen = createSetupScreen((next) => {
+  activeScenario = isScenario(next.scenario) ? next.scenario : defaultScenarioId;
+  activeSettings = structuredClone(next.settings);
+  if (!local) {
+    mySpirit = next.spirit;
+    try { localStorage.setItem('spirit', mySpirit); } catch { /* private window: just don't remember */ }
+  }
+  preview(next.choice);
+});
 
 function seatSpirit(id: string, label: string, spirit: string, spirits: Record<string, SpiritDef>, onPick: (id: string) => void) {
   const select = document.createElement('select');
@@ -435,16 +476,16 @@ function drawSetup() {
       }));
     }
   });
-  if (focused) (document.getElementById(focused) ?? $('map')).focus();
+  if (focused) (document.getElementById(focused) ?? $('setup-start')).focus();
   const joined = local ? controllers.humans() : 1;
   ($('setup-start') as HTMLButtonElement).disabled = joined === 0 || (local && controllers.disconnected());
   const join = local ? 'Press A / Cross to join. Use the tower buttons to choose your spirit. ' : '';
   $('setup-note').textContent = join + botNote(occupants.filter((occupant) => occupant === 'Bot').length);
 }
 
+let previewSeed = 1;
 function preview(next: Choice) {
   choice = next;
-  setupPicker.show(next);
   const count = modes[next.mode].teams.length;
   if (local) {
     controllers.resize(count);
@@ -452,29 +493,34 @@ function preview(next: Choice) {
     const fallback = defaultSpiritsFor(activeSpirits, count);
     localSpirits = fallback.map((id, p) => (localSpirits[p] && Object.hasOwn(activeSpirits, localSpirits[p]) ? localSpirits[p] : id));
   }
-  const nextConfig = spiritConfig(next);
+  const nextConfig = withMapSeed(spiritConfig(next), previewSeed++);
   show(new Match(nextConfig), nextConfig, themeFor(activeScenario));
   drawSetup();
 }
 
-function configure(isLocal: boolean, nextScenario: string, next: Choice) {
+function configure(isLocal: boolean, nextScenario: string, next: Choice, nextSettings: MatchSettings = isLocal ? localSettings : soloSettings) {
   setLocal(isLocal);
-  syncSetupScenario(nextScenario);
+  activeScenario = isScenario(nextScenario) ? nextScenario : defaultScenarioId;
+  activeSettings = structuredClone(nextSettings);
+  const spirits = spiritsFor(activeScenario);
+  if (!Object.hasOwn(spirits, mySpirit)) mySpirit = Object.keys(spirits)[0];
   const valid = scenarioSupports(activeScenario, next.map, next.mode) ? next : scenarioDefaultChoice(activeScenario);
   $('solo-spirit').hidden = local;
   $('setup-title').textContent = local ? 'Local Multiplayer' : 'Custom Solo';
+  setupScreen.show({ scenario: activeScenario, choice: valid, spirit: mySpirit, settings: activeSettings, local });
   preview(valid);
-  showScreen('setup', local ? 'map' : 'setup-start');
+  showScreen('setup', 'setup-next');
 }
 
 function setLocal(active: boolean) {
   local = active;
   document.body.classList.toggle('local', local);
   $('controller-open').textContent = local ? 'Player 1 controller settings' : 'Controller settings';
-  for (const id of ['cards', 'launch', 'sell']) $(id).hidden = local;
+  for (const id of ['cards', 'launch', 'sell', 'repair']) $(id).hidden = local;
   $('embodiment-controls').hidden = local || !config.embodiment;
   $('avatar-ability').hidden = local || config.embodiment?.ability !== 'ignite';
-  $('garrison-controls').hidden = local || !config.garrisons?.localDefenders;
+  $('avatar-power').hidden = local || !avatarPowerFor(match.state, config, Math.max(me, 0));
+  if (!local) $('repair').hidden = !Object.values(config.content.towers).some((t) => t.health !== undefined);
   if (!local) {
     controllers.reset(0);
     localSpirits = [];
@@ -486,6 +532,7 @@ function startMatch(next: Choice = choice) {
   if (local) {
     localScenario = activeScenario;
     localChoice = next;
+    localSettings = structuredClone(activeSettings);
   }
   showScreen(null);
   restart(next);
@@ -500,8 +547,9 @@ function goHome(focusId = 'quick-play') {
   }
   setLocal(false);
   activeScenario = defaultScenarioId;
+  activeSettings = structuredClone(defaultMatchSettings);
   choice = defaultChoice;
-  const nextConfig = spiritConfig(choice, defaultScenarioId);
+  const nextConfig = spiritConfig(choice, defaultScenarioId, defaultMatchSettings);
   show(new Match(nextConfig), nextConfig, themeFor(defaultScenarioId));
   showScreen('home', focusId);
 }
@@ -515,18 +563,21 @@ function openRoom(code: string) {
 $('quick-play').onclick = () => {
   setLocal(false);
   activeScenario = defaultScenarioId;
+  activeSettings = structuredClone(defaultMatchSettings);
   startMatch(defaultChoice);
 };
-$('custom').onclick = () => configure(false, soloScenario, soloChoice);
-$('local').onclick = () => configure(true, localScenario, localChoice);
+$('custom').onclick = () => configure(false, soloScenario, soloChoice, soloSettings);
+$('local').onclick = () => configure(true, localScenario, localChoice, localSettings);
 $('setup-start').onclick = () => {
   if (!local) {
     soloScenario = activeScenario;
     soloChoice = choice;
+    soloSettings = structuredClone(activeSettings);
     try {
       localStorage.setItem('scenario', activeScenario);
       localStorage.setItem('map', choice.map);
       localStorage.setItem('mode', choice.mode);
+      localStorage.setItem('soloSettings', JSON.stringify(soloSettings));
     } catch { /* use the session preference */ }
   }
   startMatch();
@@ -550,7 +601,16 @@ $('online-menu').querySelector<HTMLButtonElement>('[data-back]')!.onclick = () =
 $('options-menu').querySelector<HTMLButtonElement>('[data-back]')!.onclick = () => goHome('options');
 $('leave-room').onclick = () => goHome();
 
+function exitFpPointerLock() {
+  lastFpPointer = null;
+  fpEdgeTurn = 0;
+  if (document.pointerLockElement === canvas) {
+    try { document.exitPointerLock?.(); } catch { /* ignore */ }
+  }
+}
+
 function matchMenu() {
+  exitFpPointerLock();
   const winner = match.state.winner;
   const ended = winner !== null;
   $('match-title').textContent = ended && winner !== null ? winText(winner) : net ? 'Match menu' : 'Paused';
@@ -579,46 +639,79 @@ $('match-home').onclick = () => goHome();
 function build() {
   if (hover && !paused) act({ type: 'build', player: me, tower: selected, ...hover });
 }
-/** Sell the building under the cursor, in either mode. */
+/** Sell one of your buildings while walking within reach. */
 function sell() {
   if (!hover || paused) return;
   act({ type: 'sell', player: me, ...hover });
 }
-function launch() {
-  if (target < 0 || paused) return;
-  if (config.garrisons?.localDefenders && match.state.troops.some((t) => t.player === me && t.role === 'rally')) {
-    act({ type: 'garrison-order', player: me, order: 'assault', target });
+/** Repair a hovered damaged friendly tower within spirit reach, or the nearest damaged friendly tower in reach. */
+function repair() {
+  if (paused || me < 0) return;
+  const s = match.state;
+  let targetCell: Cell | null = null;
+  if (hover) {
+    const hc = cellIndex(hover);
+    const hovered = s.towers.find(
+      (t) => t.cell === hc && alive(s, t.player) && !enemies(s, me, t.player) && t.demolish === 0,
+    );
+    if (hovered) targetCell = hover;
+  }
+  if (!targetCell) {
+    const sp = s.spirits[me];
+    let bestCell: number | null = null;
+    let bestDist = Number.POSITIVE_INFINITY;
+    for (const t of s.towers) {
+      const maxHp = config.content.towers[t.id].health;
+      if (t.demolish > 0 || !alive(s, t.player) || enemies(s, me, t.player) || t.hp === undefined || maxHp === undefined || t.hp >= maxHp) continue;
+      if (!inReach(s, config, me, t.cell)) continue;
+      const d = ((t.cell % s.width) * CELL - sp.x) ** 2 + (Math.floor(t.cell / s.width) * CELL - sp.y) ** 2;
+      if (d < bestDist) { bestDist = d; bestCell = t.cell; }
+    }
+    if (bestCell !== null) targetCell = { x: bestCell % s.width, y: Math.floor(bestCell / s.width) };
+  }
+  if (!targetCell) {
+    say('Walk next to a damaged friendly building and press C to repair it.', 2.5);
     return;
   }
+  act({ type: 'repair', player: me, ...targetCell });
+}
+/** On a controller, selling while walking targets the nearest own building within spirit reach. */
+function walkSellCell(p: Player): Cell {
+  const near = withinReach(match.state, config, p).find((r) => r.kind === 'building');
+  if (near) return { x: near.cell % match.state.width, y: Math.floor(near.cell / match.state.width) };
+  return bodyCell(p);
+}
+function launch() {
+  if (target < 0 || paused) return;
   act({ type: 'launch', player: me, target });
-}
-function rallyGarrison() {
-  if (me < 0 || paused || !config.garrisons?.localDefenders) return;
-  const mode = match.state.spirits[me]?.mode;
-  if (mode === 'cursor' && hover) {
-    act({ type: 'garrison-order', player: me, order: 'rally', ...hover });
-  } else {
-    act({ type: 'garrison-order', player: me, order: 'rally' });
-  }
-}
-function recallGarrison() {
-  if (me < 0 || paused || !config.garrisons?.localDefenders) return;
-  act({ type: 'garrison-order', player: me, order: 'defend' });
-}
-function assaultGarrison() {
-  if (me < 0 || paused || target < 0 || !config.garrisons?.localDefenders) return;
-  act({ type: 'garrison-order', player: me, order: 'assault', target });
 }
 function toggleEmbodied() {
   if (me < 0 || paused || !config.embodiment || !alive(match.state, me) || match.state.winner !== null) return;
   const next: SpiritMode = embodied() ? 'walk' : 'embodied';
+  if (next === 'embodied' && !hasBase(match.state, me)) {
+    act({ type: 'spirit-mode', player: me, mode: 'embodied' });
+    return;
+  }
   if (next === 'embodied' && match.state.spirits[me]?.avatar?.status === 'dead') {
     act({ type: 'spirit-mode', player: me, mode: 'embodied' });
     return;
   }
   holdingWheel = padHolding = false;
+  selectedSpawnerUid = null;
   spiritModes[me] = next;
   act({ type: 'spirit-mode', player: me, mode: next });
+  if (next === 'embodied') {
+    lastFpPointer = null;
+    fpEdgeTurn = 0;
+    if (experimentalFirstPerson) {
+      try { canvas.requestPointerLock?.(); } catch { /* free mouse-move look still works */ }
+      playEmbodyEnter();
+      say('First-person embodied! Move mouse to look · LMB/F Strike · RMB/G Ignite · E Power · V Exit.', 4.5);
+    }
+  } else {
+    exitFpPointerLock();
+    if (experimentalFirstPerson) playEmbodyExit();
+  }
   sentHeld = { ...STILL };
   mouseWalk = null;
   mouseHeld = { ...STILL };
@@ -631,6 +724,10 @@ function avatarAttack() {
 function avatarAbility() {
   if (me < 0 || paused || !config.embodiment?.ability || !alive(match.state, me) || match.state.winner !== null) return;
   act({ type: 'avatar-ability', player: me });
+}
+function avatarPower() {
+  if (me < 0 || paused || !avatarPowerFor(match.state, config, me) || !alive(match.state, me) || match.state.winner !== null) return;
+  act({ type: 'avatar-power', player: me });
 }
 const cellIndex = (c: Cell) => c.y * match.state.width + c.x;
 /** Walking, you build within reach: on the pointed cell if it is in reach, else where you stand. */
@@ -680,6 +777,7 @@ function toggleMode() {
   const next: SpiritMode = walking() ? 'cursor' : 'walk';
   // Taking off lets go of the wheel (the core does too).
   holdingWheel = padHolding = false;
+  selectedSpawnerUid = null;
   spiritModes[me] = next;
   act({ type: 'spirit-mode', player: me, mode: next });
   sentHeld = { ...STILL };
@@ -689,8 +787,24 @@ function toggleMode() {
   } else syncHeld();
 }
 
-/** The direction you are holding: the controller's, else the mouse's, else the keys'. */
+/** The direction you are holding: in experimental first-person, WASD maps relative to camera facing; otherwise board cardinal. */
 function heldNow(): Dir {
+  if (experimentalFirstPerson && embodied() && !local) {
+    let fwd = (keysDown.has('w') || keysDown.has('arrowup') ? 1 : 0) - (keysDown.has('s') || keysDown.has('arrowdown') ? 1 : 0);
+    let str = (keysDown.has('d') ? 1 : 0) - (keysDown.has('a') ? 1 : 0);
+    if (padHeld.x || padHeld.y) {
+      fwd = -padHeld.y;
+      str = padHeld.x;
+    }
+    if (!fwd && !str) return { x: 0, y: 0 };
+    const yaw = view.getLookYaw();
+    const wx = Math.sin(yaw) * fwd + Math.cos(yaw) * str;
+    const wz = -Math.cos(yaw) * fwd + Math.sin(yaw) * str;
+    return {
+      x: Math.abs(wx) >= 0.414 * Math.abs(wz) ? Math.sign(wx) : 0,
+      y: Math.abs(wz) >= 0.414 * Math.abs(wx) ? Math.sign(wz) : 0,
+    };
+  }
   if (!padHeld.x && !padHeld.y && (mouseHeld.x || mouseHeld.y)) return mouseHeld;
   let x = padHeld.x, y = padHeld.y;
   if (!x && !y) for (const key of keysDown) { x += WALK_KEYS[key].x; y += WALK_KEYS[key].y; }
@@ -732,14 +846,13 @@ function togglePause() {
   say(paused ? 'Paused' : 'Go!', paused ? 1e6 : 1);
 }
 $('pause').onclick = togglePause;
-$('sell').onclick = () => say('Point at one of your buildings and press X.');
+$('sell').onclick = () => say('Walk next to one of your buildings, point at it, and press X.');
+$('repair').onclick = repair;
 $('launch').onclick = launch;
 $('embody-toggle').onclick = toggleEmbodied;
 $('avatar-attack').onclick = avatarAttack;
 $('avatar-ability').onclick = avatarAbility;
-$('garrison-rally').onclick = rallyGarrison;
-$('garrison-recall').onclick = recallGarrison;
-$('garrison-assault').onclick = assaultGarrison;
+$('avatar-power').onclick = avatarPower;
 $('match-report').onclick = async () => {
   const report = JSON.stringify({ ...match.replay(__BUILD__), fingerprint: fingerprint(match.state) });
   try { await navigator.clipboard.writeText(report); $('match-note').textContent = 'Bug report copied. Paste it into a new GitHub issue.'; }
@@ -752,12 +865,48 @@ function point(e: PointerEvent) {
   hover = view.cellAt(e.clientX, e.clientY);
 }
 
+function issueSpawnerRally(spawnerUid: number, destCell: Cell) {
+  const spawner = match.state.towers.find((t) => t.uid === spawnerUid && t.player === me && t.demolish === 0);
+  selectedSpawnerUid = null;
+  draggingSpawner = false;
+  if (!spawner) return;
+  const sx = spawner.cell % match.state.width, sy = Math.floor(spawner.cell / match.state.width);
+  const clickedCell = cellIndex(destCell);
+  const castle = match.state.bases.indexOf(clickedCell);
+  if (castle >= 0 && foes(match.state).includes(castle)) {
+    act({ type: 'spawner-rally', player: me, x: sx, y: sy, target: castle });
+  } else {
+    act({ type: 'spawner-rally', player: me, x: sx, y: sy, destX: destCell.x, destY: destCell.y });
+  }
+}
+
 /**
  * Pointing at an enemy castle aims at it. Otherwise flying builds there; walking builds there if it is
  * within reach, and if not, returns false so the press walks you toward the pointer instead.
  */
 function buildOrAim(): boolean {
   if (local || paused) return true;
+  if (me >= 0 && !hasBase(match.state, me)) {
+    if (!hover || !inReach(match.state, config, me, cellIndex(hover))) return false;
+    act({ type: 'place-base', player: me, ...hover });
+    return true;
+  }
+  if (hover && !embodied() && config.garrisons?.localDefenders && me >= 0) {
+    const clickedCell = cellIndex(hover);
+    const ownSpawner = match.state.towers.find(
+      (t) => t.cell === clickedCell && t.player === me && t.demolish === 0 && config.content.towers[t.id].kind === 'spawner',
+    );
+    if (ownSpawner && !(selectedSpawnerUid !== null && selectedSpawnerUid !== ownSpawner.uid && ownSpawner.fire)) {
+      spawnerPressWasSelected = selectedSpawnerUid === ownSpawner.uid;
+      selectedSpawnerUid = ownSpawner.uid;
+      draggingSpawner = true;
+      return true;
+    }
+    if (selectedSpawnerUid !== null) {
+      issueSpawnerRally(selectedSpawnerUid, hover);
+      return true;
+    }
+  }
   if (hover) {
     const castle = match.state.bases.indexOf(cellIndex(hover));
     if (castle >= 0 && foes(match.state).includes(castle)) {
@@ -790,6 +939,21 @@ function steerByMouse() {
   syncHeld();
 }
 function endMouseWalk() {
+  if (draggingSpawner) {
+    draggingSpawner = false;
+    if (selectedSpawnerUid !== null && hover) {
+      const spawner = match.state.towers.find((t) => t.uid === selectedSpawnerUid && t.player === me && t.demolish === 0);
+      if (spawner && cellIndex(hover) !== spawner.cell) {
+        issueSpawnerRally(spawner.uid, hover);
+      } else if (spawnerPressWasSelected) {
+        selectedSpawnerUid = null;
+        say('Spawner unselected.', 1.2);
+      } else if (spawner) {
+        const label = config.content.towers[spawner.id].label;
+        say(`${label} selected — drag or click inside the golden ring to plant a guard flag, or onto an enemy castle to stream-assault.`, 4);
+      }
+    }
+  }
   if (!mouseWalk) return;
   mouseWalk = null;
   mouseHeld = { ...STILL };
@@ -797,14 +961,52 @@ function endMouseWalk() {
 }
 
 canvas.addEventListener('pointermove', (e) => {
+  if (experimentalFirstPerson && !local && !screen && !paused && embodied()) {
+    if (document.pointerLockElement === canvas) {
+      fpEdgeTurn = 0;
+      view.lookBy(e.movementX * 0.0026, -e.movementY * 0.002);
+      syncHeld();
+    } else {
+      // Free mouse-move camera look even without pointer lock (no click-to-drag required!).
+      if (lastFpPointer) {
+        const dx = e.clientX - lastFpPointer.x;
+        const dy = e.clientY - lastFpPointer.y;
+        view.lookBy(dx * 0.0044, -dy * 0.0024);
+        syncHeld();
+      }
+      lastFpPointer = { x: e.clientX, y: e.clientY };
+      const ratio = e.clientX / Math.max(1, window.innerWidth);
+      fpEdgeTurn = ratio < 0.12 ? -((0.12 - ratio) / 0.12) : ratio > 0.88 ? (ratio - 0.88) / 0.12 : 0;
+    }
+    return;
+  }
   point(e);
   if (mouseWalk) mouseWalk = { x: e.clientX, y: e.clientY };
 });
-canvas.addEventListener('pointerleave', () => { if (!controllerActive) hover = null; });
+canvas.addEventListener('pointerleave', () => {
+  lastFpPointer = null;
+  fpEdgeTurn = 0;
+  if (!controllerActive) hover = null;
+});
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 canvas.addEventListener('pointerdown', (e) => {
+  unlockSfx();
   if (screen) return;
+  if (experimentalFirstPerson && !local && !paused && embodied()) {
+    if (document.pointerLockElement !== canvas) {
+      try { canvas.requestPointerLock?.(); } catch { /* free mouse look continues */ }
+    }
+    if (e.button === 0) avatarAttack();
+    else if (e.button === 2) avatarAbility();
+    return;
+  }
   point(e);
+  if (e.button === 2 && selectedSpawnerUid !== null) {
+    selectedSpawnerUid = null;
+    draggingSpawner = false;
+    say('Cancelled spawner waypoint.', 1.2);
+    return;
+  }
   // Left builds or aims; a left press out of reach, or holding the right button, walks.
   const walks = e.button === 2 || (e.button === 0 && !buildOrAim());
   if (walks && !local && movingBody() && !paused) {
@@ -816,9 +1018,15 @@ canvas.addEventListener('pointerdown', (e) => {
 canvas.addEventListener('pointerup', endMouseWalk);
 canvas.addEventListener('pointercancel', endMouseWalk);
 addEventListener('keydown', (e) => {
+  unlockSfx();
   if (settings.active || e.metaKey || e.ctrlKey || e.altKey) return;
   const key = e.key.toLowerCase();
   if (key === 'escape' && !e.repeat) {
+    if (!screen && selectedSpawnerUid !== null) {
+      selectedSpawnerUid = null;
+      say('Cancelled spawner waypoint.', 1.2);
+      return;
+    }
     if (!screen) matchMenu();
     else if (screen === 'match-menu' && !showingResult) resume();
     else if (screen !== 'match-menu' && screen !== 'lobby') $(screen).querySelector<HTMLButtonElement>('[data-back]')?.click();
@@ -849,16 +1057,17 @@ addEventListener('keydown', (e) => {
   }
   if (key === 'g' && !e.repeat && config.embodiment?.ability) avatarAbility();
   if (key === 'q' && !e.repeat) toggleMode();
-  if (key === 'e' && !e.repeat && walking() && !paused) act({ type: 'build', player: me, tower: selected, ...walkBuildCell(me, hover) });
+  if (key === 'e' && !e.repeat && !paused) {
+    if (me >= 0 && !hasBase(match.state, me)) act({ type: 'place-base', player: me, ...walkBuildCell(me, hover) });
+    else if (embodied() && avatarPowerFor(match.state, config, me)) avatarPower();
+    else if (walking()) act({ type: 'build', player: me, tower: selected, ...walkBuildCell(me, hover) });
+  }
+  if (key === 'c' && !e.repeat) repair();
   if (key === 'x') sell();
   if (key === ' ') { e.preventDefault(); launch(); }
   if (key === 't') cycleTarget();
   if (key === 'p' && !e.repeat) togglePause();
-  if (key === 'h' && !e.repeat && config.garrisons?.localDefenders) recallGarrison();
-  if (key === 'r' && !e.repeat) {
-    if (config.garrisons?.localDefenders) rallyGarrison();
-    else restart();
-  }
+  if (key === 'r' && !e.repeat) restart();
   const card = kitCards()[Number(key) - 1];
   if (card) selected = card.id;
 });
@@ -869,10 +1078,32 @@ addEventListener('keyup', (e) => {
   syncHeld();
 });
 
-/** "6 Soldiers, 2 Knights": what is waiting in a castle. */
-function armyText(garrison: Record<string, number>) {
-  const parts = Object.entries(garrison).filter(([, n]) => n > 0).map(([id, n]) => `${n} ${config.content.troops[id].label}${n === 1 ? '' : 's'}`);
-  return parts.join(', ') || 'no troops';
+/** "3/5 Soldiers, 1/3 Knights" in standard play, or stationed/cap (+attacking) counts in garrison scenarios. */
+function playerArmyText(s: State, p: Player) {
+  if (!config.garrisons?.localDefenders) {
+    const parts: string[] = [];
+    let totalCap = 0;
+    for (const id of Object.keys(s.garrison[p])) {
+      const count = s.garrison[p][id] ?? 0;
+      const cap = garrisonRoom(s, config, p, id);
+      totalCap += cap;
+      if (count > 0 || cap > 0) parts.push(`${count}/${cap} ${config.content.troops[id].label}${cap === 1 ? '' : 's'}`);
+    }
+    return parts.join(', ') || `0/${totalCap} troops`;
+  }
+  let stationed = 0;
+  let marching = 0;
+  for (const t of s.troops) {
+    if (t.player !== p || t.hp <= 0) continue;
+    if (t.role === 'defend' || t.role === 'rally') stationed++;
+    else marching++;
+  }
+  let cap = 0;
+  for (const tw of s.towers) {
+    if (tw.player === p && tw.demolish === 0) cap += spawnerLocalCap(config, tw.id);
+  }
+  const base = `${stationed}/${cap} stationed`;
+  return marching > 0 ? `${base} (+${marching} attacking)` : base;
 }
 
 function winText(winner: number | 'draw') {
@@ -886,23 +1117,83 @@ function winText(winner: number | 'draw') {
 function react(events: GameEvent[], wasAlive: boolean) {
   view.show(events);
   const why = reasons();
+  const hadKill = events.some((e) => e.type === 'death' || e.type === 'tower-destroyed');
   for (const e of events) {
     if (e.type !== 'refused' || !human(e.action.player)) continue;
-    say(local ? `${name(e.action.player)} · ${why[e.reason]}` : why[e.reason]);
+    if (!local && e.action.player === me && (e.action.type === 'avatar-attack' || e.action.type === 'avatar-ability' || e.action.type === 'avatar-power')) {
+      playActionTick();
+    }
+    const text = e.reason === 'out-of-reach' && e.action.type === 'build'
+      ? 'Walk closer, or fly as the wisp (Q): that is out of your spirit\'s reach.'
+      : e.reason === 'out-of-reach' && e.action.type === 'spawner-rally'
+        ? 'Too far from that spawner — plant the guard flag inside the golden ring (or drag onto an enemy castle to stream-assault).'
+        : why[e.reason];
+    say(local ? `${name(e.action.player)} · ${text}` : text);
     if (!local && e.action.player === me && e.action.type === 'spirit-mode') {
       spiritModes[me] = match.state.spirits[me].mode;
     }
   }
   for (const e of events) {
-    if (e.type === 'avatar-death' && !local && e.player === me) {
+    if (e.type === 'avatar-attack' && !local && e.player === me) {
+      playAvatarStrike(hadKill);
+    } else if (e.type === 'avatar-ability' && !local && e.player === me) {
+      playAvatarIgnite();
+    } else if (e.type === 'avatar-power') {
+      if (!local && e.player === me) {
+        if (e.kind === 'wildfire') playWildfire();
+        else playQuake();
+        const power = avatarPowerFor(match.state, config, e.player);
+        const hits: string[] = [];
+        if (e.troopsHit > 0) hits.push(`${e.troopsHit} troop${e.troopsHit === 1 ? '' : 's'}`);
+        if (e.towersHit > 0) hits.push(`${e.towersHit} building${e.towersHit === 1 ? '' : 's'}`);
+        say(hits.length ? `${power?.label ?? 'Spirit Power'} hit ${hits.join(' and ')}!` : `${power?.label ?? 'Spirit Power'} unleashed!`, 2.2);
+      }
+    } else if (e.type === 'avatar-death' && !local && e.player === me) {
+      exitFpPointerLock();
+      playAvatarDeath();
       spiritModes[me] = match.state.spirits[me].mode;
       sentHeld = { ...STILL };
       mouseWalk = null;
       mouseHeld = { ...STILL };
       say('Your avatar fell! Recovering at your castle.', 3);
     } else if (e.type === 'avatar-respawn' && !local && e.player === me) {
+      playAvatarRespawn();
       say('Your avatar respawned at your castle. Press V to embody.', 3);
     }
+  }
+  for (const e of events) {
+    if (e.type === 'flood') {
+      if (e.phase === 'warn') {
+        if (!local) playFloodWarn();
+        say('Rising tide! Riverbanks will flood in 4s — move to bridges and high ground!', 4);
+      } else if (e.phase === 'flooded') {
+        if (!local) playFloodSurge();
+        say('High tide! Riverbanks are flooded — bridges remain open.', 3.5);
+      } else if (e.phase === 'receded') {
+        say('Floodwaters receded — riverbanks are open again.', 2.8);
+      }
+    } else if (e.type === 'firestorm-warning' && !local) {
+      playFireWarning();
+      say('Firestorm incoming! Red tiles mark the danger zone — only a few will get struck!', 4);
+    } else if (e.type === 'firestorm-impact' && !local) {
+      playFireWarning();
+    } else if (e.type === 'fire' && e.kind === 'extinguished' && !local && e.player === me) {
+      playExtinguish();
+      say('Fire extinguished!', 2);
+    } else if (e.type === 'repaired' && !local && e.player === me) {
+      playRepair();
+      say(`Repaired +${e.amount} HP (-${e.cost}g)`, 1.6);
+    } else if (e.type === 'base-placed') {
+      if (!local) playBasePlaced();
+      if (!local && e.player === me) say(`Castle planted! ${matchHint(!!net)}`, 6);
+      else if (!local) say(`${name(e.player)} planted their castle!`, 2.5);
+    }
+  }
+  for (const e of events) {
+    if (e.type !== 'spawner-rally' || !human(e.player)) continue;
+    if (e.target !== undefined) say(`Spawner set to stream-assault ${name(e.target)}!`, 2.5);
+    else if (e.cell !== undefined) say('Guard flag planted — spawner defenders will march there.', 2.5);
+    else say('Spawner guard flag reset.', 1.8);
   }
   for (const e of events) {
     if (e.type !== 'garrison-order' || !human(e.player)) continue;
@@ -971,16 +1262,18 @@ function readController(now: number) {
   const wheelHelp = config.map.machines?.length ? ` · ${label(bindings.hold)}  Hold wheel` : '';
   const embodyHelp = config.embodiment ? ` · ${label(bindings.hold)}  Embody` : '';
   const igniteHelp = config.embodiment?.ability ? ` · ${label(bindings.sell)}  Ignite` : '';
+  const activePower = me >= 0 ? avatarPowerFor(match.state, config, me) : null;
+  const powerHelp = activePower ? ` · ${label(bindings.next)}  ${activePower.label}` : '';
   const pauseHelp = ` · ${label(bindings.pause)}  Menu`;
   const help = ended
     ? `${label(bindings.restart)}  ${net ? 'Lobby' : 'Play again'}`
     : paused
       ? `${label(bindings.pause)}  Resume · ${label(bindings.restart)}  Restart`
       : embodied()
-        ? `Stick / D-pad  Move · ${label(bindings.build)}  Strike${igniteHelp} · ${label(bindings.launch)}  Launch · ${label(bindings.mode)}  Spirit${pauseHelp}`
+        ? `Stick / D-pad  Move · ${label(bindings.build)}  Strike${igniteHelp}${powerHelp} · ${label(bindings.launch)}  Launch · ${label(bindings.mode)}  Spirit${pauseHelp}`
         : walking()
-          ? `Stick / D-pad  Walk · ${towerButtons}  Tower · ${label(bindings.build)}  Build here${wheelHelp}${embodyHelp} · ${label(bindings.mode)}  Fly · ${label(bindings.launch)}  Launch${pauseHelp}`
-          : `Stick / D-pad  Fly · ${towerButtons}  Tower · ${label(bindings.build)}  Build or aim · ${label(bindings.sell)}  Sell · ${label(bindings.launch)}  Launch · ${label(bindings.mode)}  Walk${embodyHelp}${pauseHelp}`;
+          ? `Stick / D-pad  Walk · ${towerButtons}  Tower · ${label(bindings.build)}  Build here · ${label(bindings.sell)}  Sell nearby${wheelHelp}${embodyHelp} · ${label(bindings.mode)}  Fly · ${label(bindings.launch)}  Launch${pauseHelp}`
+          : `Stick / D-pad  Fly · ${towerButtons}  Tower · ${label(bindings.build)}  Build or aim · ${label(bindings.launch)}  Launch · ${label(bindings.mode)}  Walk${embodyHelp}${pauseHelp}`;
   const helpWithSettings = `${help} · View / Create  Settings`;
   if (controllerHelp.textContent !== helpWithSettings) controllerHelp.textContent = helpWithSettings;
 
@@ -1034,11 +1327,13 @@ function readController(now: number) {
     // You can't build or sell from inside the avatar, so those buttons fight instead.
     if (pressed(bindings.build)) avatarAttack();
     if (pressed(bindings.sell)) avatarAbility();
+    if (pressed(bindings.next)) avatarPower();
   } else if (pressed(bindings.sell)) {
-    if (walking()) say('Fly as the wisp to point at a building and sell it.');
-    else sell();
+    if (walking()) act({ type: 'sell', player: me, ...walkSellCell(me) });
+    else say('Walk next to a building to sell it (press mode to walk).');
   } else if (pressed(bindings.build)) {
-    if (walking()) act({ type: 'build', player: me, tower: selected, ...bodyCell(me) });
+    if (me >= 0 && !hasBase(match.state, me)) act({ type: 'place-base', player: me, ...bodyCell(me) });
+    else if (walking()) act({ type: 'build', player: me, tower: selected, ...bodyCell(me) });
     else buildOrAim();
   }
 }
@@ -1139,11 +1434,12 @@ function readLocalControllers(now: number) {
     const aim = seat.target;
     if (pressed(bindings.launch) && aim >= 0) queued.push({ type: 'launch', player, target: aim });
     if (pressed(bindings.sell)) {
-      if (walking(player)) say(`${name(player)} · Fly as the wisp to point at a building and sell it.`);
-      else queued.push({ type: 'sell', player, ...seat.cursor });
+      if (walking(player)) queued.push({ type: 'sell', player, ...walkSellCell(player) });
+      else say(`${name(player)} · Walk next to a building to sell it.`);
     } else if (pressed(bindings.build)) {
+      if (!hasBase(match.state, player)) queued.push({ type: 'place-base', player, ...bodyCell(player) });
       // Flying, A builds at the wisp; walking, where the body stands.
-      queued.push({ type: 'build', player, tower: seat.selected, ...(walking(player) ? bodyCell(player) : seat.cursor) });
+      else queued.push({ type: 'build', player, tower: seat.selected, ...(walking(player) ? bodyCell(player) : seat.cursor) });
     }
   }
   if (inLocalSetup()) drawSetup();
@@ -1245,7 +1541,7 @@ function onServer(m: ServerMessage) {
         catch { base = configForScenario(m.scenario, m); }
         const available = Object.keys(base.content.spirits);
         const validSpirits = spirits.map((id, p) => (Object.hasOwn(base.content.spirits, id) ? id : available[p % available.length]));
-        const previewCfg = withSpirits(base, validSpirits);
+        const previewCfg = withMapSeed(withSpirits(base, validSpirits), 42);
         show(new Match(previewCfg), previewCfg, themeFor(m.scenario));
       }
     }
@@ -1274,7 +1570,7 @@ function onServer(m: ServerMessage) {
     owed = 0;
     show(lock.match, lock.config, themeFor(m.scenario));
     if (!reconnecting || screen !== 'match-menu') showScreen(null);
-    say(me >= 0 ? 'Go! Space launches your troops; click an enemy castle (or press T) to aim.' : 'You are watching this match.', 6);
+    say(me >= 0 ? matchHint(true) : 'You are watching this match.', 8);
   } else if (m.t === 'turn') {
     lock?.receive(m);
   } else if (m.t === 'desync') {
@@ -1334,6 +1630,8 @@ if (roomCode) {
     if (map && mode && scenarioSupports(soloScenario, map, mode)) soloChoice = { map, mode };
     else if (soloScenario === defaultScenarioId && isMode(mode)) soloChoice = { map: mapFor(mode), mode };
     else soloChoice = scenarioDefaultChoice(soloScenario);
+    const savedSettings = localStorage.getItem('soloSettings');
+    if (savedSettings) soloSettings = parseMatchSettings(JSON.parse(savedSettings), scenarioContent(soloScenario));
   } catch { /* use the default */ }
   goHome();
   if (roomParam !== null) {
@@ -1352,7 +1650,15 @@ function loop(now: number) {
   if (!document.hidden && document.hasFocus()) {
     if (local) readLocalControllers(now);
     else readController(now);
-    if (!local) steerByMouse();
+    if (experimentalFirstPerson && !local && embodied() && !paused && !screen) {
+      const keyTurn = (keysDown.has('arrowright') ? 1 : 0) - (keysDown.has('arrowleft') ? 1 : 0);
+      const turn = keyTurn || (document.pointerLockElement === canvas ? 0 : fpEdgeTurn * 1.15);
+      if (turn) {
+        view.lookBy(turn * 2.4 * seconds, 0);
+        syncHeld();
+      }
+    }
+    if (!local && !(experimentalFirstPerson && embodied())) steerByMouse();
   }
   // The controller settings pause an offline game; online, the match carries on.
   const suspended = !net && (paused || !!screen || settings.active || controllers.disconnected());
@@ -1409,11 +1715,14 @@ function drawEmbodimentControls(s: State) {
   const toggleBtn = $('embody-toggle') as HTMLButtonElement;
   const attackBtn = $('avatar-attack') as HTMLButtonElement;
   const abilityBtn = $('avatar-ability') as HTMLButtonElement;
+  const powerBtn = $('avatar-power') as HTMLButtonElement;
   const sp = me >= 0 ? s.spirits[me] : undefined;
   const av = sp?.avatar;
-  const canAct = me >= 0 && alive(s, me) && s.winner === null && !!av;
+  const power = me >= 0 ? avatarPowerFor(s, config, me) : null;
+  powerBtn.hidden = !power;
+  const canAct = me >= 0 && alive(s, me) && hasBase(s, me) && s.winner === null && !!av;
   if (!canAct || !av || !sp) {
-    toggleBtn.disabled = attackBtn.disabled = abilityBtn.disabled = true;
+    toggleBtn.disabled = attackBtn.disabled = abilityBtn.disabled = powerBtn.disabled = true;
     toggleBtn.setAttribute('aria-pressed', 'false');
     return;
   }
@@ -1428,6 +1737,7 @@ function drawEmbodimentControls(s: State) {
     toggleBtn.setAttribute('aria-pressed', 'false');
     attackBtn.disabled = true;
     abilityBtn.disabled = true;
+    powerBtn.disabled = true;
     return;
   }
   const isEmbodied = sp.mode === 'embodied' && av.status === 'active';
@@ -1438,8 +1748,73 @@ function drawEmbodimentControls(s: State) {
   }
   toggleBtn.disabled = false;
   toggleBtn.setAttribute('aria-pressed', String(isEmbodied));
+
+  const emb = config.embodiment!;
+  const strikeTarget = isEmbodied ? (avatarAttackTarget(s, config, me) ?? avatarAttackTowerTarget(s, config, me)) : null;
+  const igniteTarget = isEmbodied && emb.ability === 'ignite' ? avatarIgniteTarget(s, config, me) : null;
+
+  // Strike F visual cooldown bar + ready target highlight
+  const strikeFrac = av.attackCooldown > 0 ? av.attackCooldown / Math.max(1, emb.attackCooldownTicks) : 0;
+  attackBtn.style.setProperty('--cd', strikeFrac.toFixed(3));
+  attackBtn.dataset.ready = String(isEmbodied && av.attackCooldown === 0 && !!strikeTarget);
   attackBtn.disabled = !isEmbodied || av.attackCooldown > 0;
+
+  // Ignite G visual cooldown bar + live tenths-of-a-second countdown + target highlight
+  const igniteMax = Math.max(1, emb.abilityCooldownTicks ?? 1);
+  const igniteFrac = av.abilityCooldown > 0 ? av.abilityCooldown / igniteMax : 0;
+  abilityBtn.style.setProperty('--cd', igniteFrac.toFixed(3));
+  abilityBtn.dataset.ready = String(isEmbodied && av.abilityCooldown === 0 && !!igniteTarget);
+  const igniteKey = av.abilityCooldown > 0 ? `cd-${Math.ceil(av.abilityCooldown / 6)}` : 'ready';
+  if (abilityBtn.dataset.state !== igniteKey) {
+    abilityBtn.dataset.state = igniteKey;
+    if (av.abilityCooldown > 0) abilityBtn.textContent = `Ignite ${(av.abilityCooldown / TICKS_PER_SECOND).toFixed(1)}s`;
+    else abilityBtn.replaceChildren('Ignite ', Object.assign(document.createElement('kbd'), { textContent: 'G' }));
+  }
   abilityBtn.disabled = !isEmbodied || av.abilityCooldown > 0;
+
+  // Spirit AoE Power E visual cooldown bar + countdown
+  if (power) {
+    const cd = av.powerCooldown ?? 0;
+    const powerFrac = cd > 0 ? cd / Math.max(1, power.cooldownTicks) : 0;
+    powerBtn.style.setProperty('--cd', powerFrac.toFixed(3));
+    powerBtn.dataset.ready = String(isEmbodied && cd === 0);
+    const powerKey = cd > 0 ? `${power.label}-${Math.ceil(cd / TICKS_PER_SECOND)}` : `${power.label}-ready`;
+    if (powerBtn.dataset.state !== powerKey) {
+      powerBtn.dataset.state = powerKey;
+      if (cd > 0) powerBtn.textContent = `${power.label} ${Math.ceil(cd / TICKS_PER_SECOND)}s`;
+      else powerBtn.replaceChildren(`${power.label} `, Object.assign(document.createElement('kbd'), { textContent: 'E' }));
+    }
+    powerBtn.disabled = !isEmbodied || cd > 0;
+  }
+
+  // First-person peripheral HUD (HP bar + Strike / Ignite / Power cooldown chips)
+  const showFpHud = !screen && isEmbodied && view.isFirstPerson();
+  $('fp-hud').hidden = !showFpHud;
+  if (showFpHud) {
+    const hpRatio = Math.max(0, Math.min(1, av.hp / emb.maxHealth));
+    const hpFill = $('fp-hp-fill');
+    hpFill.style.width = `${(hpRatio * 100).toFixed(1)}%`;
+    hpFill.style.background = hpRatio > 0.5 ? '#69f0ae' : hpRatio > 0.25 ? '#ffd166' : '#ff595e';
+    $('fp-hp-text').textContent = `HP ${av.hp} / ${emb.maxHealth}`;
+
+    const setChip = (id: string, cdTicks: number, maxTicks: number, hot: boolean, decimals: boolean) => {
+      const chip = $(id);
+      const frac = cdTicks > 0 ? cdTicks / Math.max(1, maxTicks) : 0;
+      (chip.querySelector('.fp-cd-fill') as HTMLElement).style.width = `${(frac * 100).toFixed(1)}%`;
+      chip.dataset.state = cdTicks > 0 ? 'cooling' : hot ? 'hot' : 'ready';
+      chip.querySelector('.fp-cd-time')!.textContent = cdTicks > 0
+        ? (decimals ? `${(cdTicks / TICKS_PER_SECOND).toFixed(1)}s` : `${Math.ceil(cdTicks / TICKS_PER_SECOND)}s`)
+        : hot ? 'HIT' : 'RDY';
+    };
+    setChip('fp-cd-strike', av.attackCooldown, emb.attackCooldownTicks, !!strikeTarget, true);
+    $('fp-cd-ignite').hidden = emb.ability !== 'ignite';
+    if (emb.ability === 'ignite') setChip('fp-cd-ignite', av.abilityCooldown, igniteMax, !!igniteTarget, true);
+    $('fp-cd-power').hidden = !power;
+    if (power) {
+      $('fp-cd-power-label').replaceChildren(`${power.label.split(' ')[0]} `, Object.assign(document.createElement('kbd'), { textContent: 'E' }));
+      setChip('fp-cd-power', av.powerCooldown ?? 0, power.cooldownTicks, false, false);
+    }
+  }
 }
 
 let hoverCheckKey = '';
@@ -1471,33 +1846,50 @@ function draw(now: number, seconds: number) {
         ? ` · Respawn ${Math.max(1, Math.ceil(av.respawnTimer / TICKS_PER_SECOND))}s`
         : ` · Avatar ${av.hp}/${config.embodiment!.maxHealth}`
       : '';
-    text.textContent = alive(s, p) ? `${spirit} · ♥ ${s.baseHealth[p]}${gold} · ⚔ ${armyText(s.garrison[p])}${avatarStatus}` : 'fallen';
+    text.textContent = !alive(s, p)
+      ? 'fallen'
+      : !hasBase(s, p)
+        ? `${spirit} · scouting base…${gold}`
+        : `${spirit} · ♥ ${s.baseHealth[p]}${gold} · ⚔ ${playerArmyText(s, p)}${avatarStatus}`;
     el.classList.toggle('target', p === target);
     el.classList.toggle('fallen', !alive(s, p));
   }
   drawEmbodimentControls(s);
+  const scouting = !screen && !local && me >= 0 && alive(s, me) && !hasBase(s, me) && !!config.basePlacement;
   for (const c of cards) {
     c.button.setAttribute('aria-pressed', String(c.id === selected));
-    c.button.classList.toggle('poor', me < 0 || s.gold[me] < config.content.towers[c.id].cost);
+    c.button.classList.toggle('poor', me < 0 || scouting || s.gold[me] < config.content.towers[c.id].cost);
   }
-  if (now > messageUntil) $('message').textContent = '';
+  if (scouting && now > messageUntil && config.basePlacement) {
+    const remain = Math.max(0, Math.ceil((config.basePlacement.timeoutTicks - s.tick) / TICKS_PER_SECOND));
+    $('message').textContent = `Scout the map! Walk & click (or press E) to plant your castle — ${remain}s`;
+  } else if (now > messageUntil) {
+    $('message').textContent = '';
+  }
   // Flying, the cursor is the wisp. Walking, it shows where you would build: the pointed cell if in reach,
   // or with a controller, where you stand. Embodied mode hides build/sell hover highlights.
-  const aimCell = me < 0 || !alive(s, me) || embodied() ? null
+  const aimCell = me < 0 || !alive(s, me) || embodied() || selectedSpawnerUid !== null ? null
     : !walking() ? hover
       : controllerActive ? bodyCell(me)
         : hover && inReach(s, config, me, cellIndex(hover)) ? hover : null;
-  const own = aimCell && s.towers.find((t) => t.cell === aimCell.y * s.width + aimCell.x);
+  const own = !scouting && aimCell && s.towers.find((t) => t.cell === aimCell.y * s.width + aimCell.x);
   const def = config.content.towers[own ? own.id : selected];
-  const ok = me >= 0 && (!!own || cachedCanBuild(s, me, selected, aimCell));
+  const ok = me >= 0 && (scouting
+    ? !!aimCell && checkPlaceBase(s, config, me, aimCell.x, aimCell.y) === null
+    : (!!own || cachedCanBuild(s, me, selected, aimCell)));
+  const ringRange = scouting ? config.rules.buildRadius : def.kind === 'shooter' ? def.range / 1000 : 0;
   for (let p = 0; p < PLAYER_COLORS.length; p++) {
     if (local && p < seats.length) continue;
     const active = !screen && !local && p === me;
-    view.highlight(p, active ? aimCell : null, ok, def.kind === 'shooter' ? def.range / 1000 : 0, active && target >= 0 ? s.bases[target] : -1);
+    view.highlight(p, active ? aimCell : null, ok, ringRange, active && target >= 0 ? s.bases[target] : -1);
   }
   const locals: LocalSpirit[] = screen ? [] : local
     ? seats.flatMap((seat, player) => (human(player) ? [{ player, wisp: walking(player) ? null : seat.cursor }] : []))
     : me >= 0 ? [{ player: me, wisp: movingBody() ? null : aimCell }] : [];
+  const showFp = !screen && !local && embodied() && view.isFirstPerson();
+  $('fp-crosshair').hidden = !showFp;
+  if (!showFp) $('fp-hud').hidden = true;
+  view.setSpawnerSelection(screen || local || embodied() ? null : selectedSpawnerUid, hover);
   view.draw(s, config, seconds, screen || local || me < 0 ? null : me, locals);
 }
 function drawLocalSeat(p: Player, el: HTMLElement, text: HTMLElement) {
@@ -1513,13 +1905,14 @@ function drawLocalSeat(p: Player, el: HTMLElement, text: HTMLElement) {
   const towerDef = config.content.towers[tower];
   const selection = occupied ? ` · ${towerDef.label} (${towerDef.cost} gold)` : '';
   const aim = occupied && seat.target >= 0 ? ` · Aim: ${name(seat.target)}` : '';
-  text.textContent = alive(s, p) ? `♥ ${s.baseHealth[p]}${gold} · ⚔ ${armyText(s.garrison[p])}${selection}${aim}` : 'fallen';
+  text.textContent = alive(s, p) ? `♥ ${s.baseHealth[p]}${gold} · ⚔ ${playerArmyText(s, p)}${selection}${aim}` : 'fallen';
   el.classList.toggle('fallen', !alive(s, p));
   const cell = !screen && occupied && alive(s, p) ? (walking(p) ? bodyCell(p) : seat.cursor) : null;
-  const own = cell && s.towers.find((t) => t.player === p && t.cell === cell.y * s.width + cell.x);
+  const scouting = !hasBase(s, p);
+  const own = !scouting && cell && s.towers.find((t) => t.player === p && t.cell === cell.y * s.width + cell.x);
   const def = config.content.towers[own ? own.id : tower];
-  const ok = !!cell && (!!own || !checkBuild(s, config, p, tower, cell.x, cell.y));
-  view.highlight(p, cell, ok, def.kind === 'shooter' ? def.range / 1000 : 0, !screen && occupied && seat.target >= 0 ? s.bases[seat.target] : -1);
+  const ok = !!cell && (scouting ? !checkPlaceBase(s, config, p, cell.x, cell.y) : (!!own || !checkBuild(s, config, p, tower, cell.x, cell.y)));
+  view.highlight(p, cell, ok, scouting ? config.rules.buildRadius : def.kind === 'shooter' ? def.range / 1000 : 0, !screen && occupied && seat.target >= 0 ? s.bases[seat.target] : -1);
 }
 
 requestAnimationFrame(loop);

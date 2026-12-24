@@ -1,6 +1,6 @@
 /** Host-edited match settings. The room's confirmed settings are always the source of truth. */
 import { content, matchPresets, parseMatchSettings, ruleOverrideBounds, spawnerOverrideBounds, troopOverrideBounds } from '../core/config';
-import { configForScenario, defaultScenarioId, isScenario, scenarioContent, scenarioDefaultChoice } from '../core/scenarios';
+import { configForScenario, defaultScenarioId, isScenario, scenarioContent, scenarioDefaultChoice, scenarioMetaFor } from '../core/scenarios';
 import type { BalanceOverrides, Config, Content, MatchPresetId, MatchSettings } from '../core/types';
 
 type Field<Key extends string> = { key: Key; label: string; bounds: readonly [number, number] };
@@ -10,6 +10,11 @@ export function createLobbySettings(send: (settings: MatchSettings) => void) {
   const toggle = document.getElementById('balance-toggle') as HTMLButtonElement;
   const form = document.getElementById('room-balance') as HTMLFormElement;
   const preset = document.getElementById('balance-preset') as HTMLSelectElement;
+  const garrisons = document.getElementById('balance-garrisons') as HTMLInputElement;
+  const embodiment = document.getElementById('balance-embodiment') as HTMLInputElement;
+  const fire = document.getElementById('balance-fire') as HTMLInputElement;
+  const freeBase = document.getElementById('balance-free-base') as HTMLInputElement;
+  const flooding = document.getElementById('balance-flooding') as HTMLInputElement;
   const fields = document.getElementById('balance-fields')!;
   const status = document.getElementById('balance-status')!;
   const apply = document.getElementById('balance-apply') as HTMLButtonElement;
@@ -90,8 +95,21 @@ export function createLobbySettings(send: (settings: MatchSettings) => void) {
     for (const editor of editors) editor.fill(base, draftOverrides);
   }
 
+  function nativeFeatures() {
+    const activeScenario = isScenario(scenarioId) ? scenarioId : defaultScenarioId;
+    const meta = scenarioMetaFor(activeScenario);
+    return {
+      garrisons: !!meta.mechanics?.garrisons?.localDefenders,
+      embodiment: !!meta.mechanics?.embodiment,
+      fire: !!meta.mechanics?.fire,
+    };
+  }
+
   function updateControls() {
     preset.disabled = !host || pending !== null;
+    garrisons.disabled = embodiment.disabled = fire.disabled = preset.disabled;
+    freeBase.disabled = preset.disabled;
+    flooding.disabled = preset.disabled;
     for (const { input } of editors) input.disabled = preset.disabled;
     apply.hidden = reset.hidden = !host;
     apply.disabled = reset.disabled = pending !== null;
@@ -100,8 +118,16 @@ export function createLobbySettings(send: (settings: MatchSettings) => void) {
     const { rules, troops, towers } = confirmed.overrides ?? {};
     const custom = Object.keys(rules ?? {}).length > 0 || Object.values(troops ?? {}).some((stats) => Object.keys(stats).length > 0)
       || Object.values(towers ?? {}).some((stats) => Object.keys(stats).length > 0);
+    const native = nativeFeatures();
+    const tags: string[] = [];
+    if (confirmed.garrisons ?? native.garrisons) tags.push('Garrisons');
+    if (confirmed.embodiment ?? native.embodiment) tags.push('Avatars');
+    if (confirmed.fire ?? native.fire) tags.push('Fire');
+    if (confirmed.flooding) tags.push('Flooding');
+    if (confirmed.freeBasePlacement) tags.push('Free base');
+    const tagStr = tags.length ? ` · ${tags.join(' · ')}` : '';
     const change = pending ? ' · applying…' : dirty ? ' · unapplied' : '';
-    toggle.textContent = `Match settings · ${matchPresets[confirmed.preset].label}${custom ? ' (custom)' : ''}${change}`;
+    toggle.textContent = `Match settings · ${matchPresets[confirmed.preset].label}${custom ? ' (custom)' : ''}${tagStr}${change}`;
   }
 
   function edited() {
@@ -137,7 +163,14 @@ export function createLobbySettings(send: (settings: MatchSettings) => void) {
     const overrides = structuredClone(draftOverrides);
     try {
       for (const editor of editors) editor.write(overrides);
-      request(parseMatchSettings({ preset: preset.value, overrides }, currentContent));
+      const raw: Record<string, unknown> = { preset: preset.value, overrides };
+      const native = nativeFeatures();
+      if (garrisons.checked !== native.garrisons) raw.garrisons = garrisons.checked;
+      if (embodiment.checked !== native.embodiment) raw.embodiment = embodiment.checked;
+      if (fire.checked !== native.fire) raw.fire = fire.checked;
+      if (freeBase.checked) raw.freeBasePlacement = true;
+      if (flooding.checked) raw.flooding = true;
+      request(parseMatchSettings(raw, currentContent));
     } catch (error) {
       status.textContent = error instanceof Error ? error.message : 'Check the match settings.';
     }
@@ -145,6 +178,12 @@ export function createLobbySettings(send: (settings: MatchSettings) => void) {
   reset.onclick = () => {
     if (!host || pending) return;
     preset.value = 'default';
+    const native = nativeFeatures();
+    garrisons.checked = native.garrisons;
+    embodiment.checked = native.embodiment;
+    fire.checked = native.fire;
+    freeBase.checked = false;
+    flooding.checked = false;
     draftOverrides = {};
     fill();
     request({ preset: 'default' });
@@ -172,6 +211,12 @@ export function createLobbySettings(send: (settings: MatchSettings) => void) {
       dirty = false;
       draftOverrides = structuredClone(next.overrides ?? {});
       preset.value = next.preset;
+      const native = nativeFeatures();
+      garrisons.checked = next.garrisons ?? native.garrisons;
+      embodiment.checked = next.embodiment ?? native.embodiment;
+      fire.checked = next.fire ?? native.fire;
+      freeBase.checked = !!next.freeBasePlacement;
+      flooding.checked = !!next.flooding;
       fill();
       status.textContent = host ? (acknowledged ? 'Settings applied.' : '') : 'The host chooses the match settings.';
       updateControls();

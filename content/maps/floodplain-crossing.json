@@ -1,0 +1,34 @@
+{
+  "name": "Floodplain Crossing",
+  "description": "A square 14 × 14 valley split by a randomized winding river, twin bridges, floodable shallow banks, and light rock cover. Built to shine with Flooding enabled.",
+  "modes": ["duel"],
+  "startingTowers": [
+    { "player": 0, "id": "barracks", "x": 2, "y": 4 },
+    { "player": 1, "id": "barracks", "x": 11, "y": 9 }
+  ],
+  "randomRiver": {
+    "bridges": 2,
+    "bankWidth": 1
+  },
+  "randomRocks": {
+    "min": 3,
+    "max": 7,
+    "castleClearRadius": 1
+  },
+  "rows": [
+    "..............",
+    "..............",
+    "..............",
+    "..............",
+    "..............",
+    "..............",
+    ".1............",
+    "............2.",
+    "..............",
+    "..............",
+    "..............",
+    "..............",
+    "..............",
+    ".............."
+  ]
+}

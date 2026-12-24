@@ -8,6 +8,15 @@
 </head>
 <body>
   <canvas id="board"></canvas>
+  <div id="fp-crosshair" aria-hidden="true" hidden></div>
+  <div id="fp-hud" aria-hidden="true" hidden>
+    <div class="fp-hp-wrap"><div id="fp-hp-fill" class="fp-hp-fill"></div><span id="fp-hp-text"></span></div>
+    <div class="fp-abilities">
+      <div id="fp-cd-strike" class="fp-cd-chip"><div class="fp-cd-fill"></div><span>Strike <kbd>F</kbd></span><b class="fp-cd-time"></b></div>
+      <div id="fp-cd-ignite" class="fp-cd-chip"><div class="fp-cd-fill"></div><span>Ignite <kbd>G</kbd></span><b class="fp-cd-time"></b></div>
+      <div id="fp-cd-power" class="fp-cd-chip"><div class="fp-cd-fill"></div><span id="fp-cd-power-label">Power <kbd>E</kbd></span><b class="fp-cd-time"></b></div>
+    </div>
+  </div>
   <header>
     <div id="players"></div>
     <div id="message" role="status"></div>
@@ -24,15 +33,99 @@
         <button id="options">Settings</button>
       </div>
     </section>
-    <section id="setup" class="menu-panel" aria-labelledby="setup-title" hidden>
-      <h2 id="setup-title">Custom Solo</h2>
-      <label>Scenario <select id="scenario"></select></label>
-      <label>Map <select id="map"></select></label>
-      <label>Format <select id="mode"></select></label>
-      <label id="solo-spirit">Your spirit <select id="spirit"></select></label>
-      <ol id="setup-seats" class="seats"></ol>
-      <p id="setup-note" role="status"></p>
-      <nav><button id="setup-start" class="primary">Start match</button><button data-back>Back</button></nav>
+    <section id="setup" class="menu-panel setup-panel" aria-labelledby="setup-title" hidden>
+      <div class="setup-header">
+        <div>
+          <h2 id="setup-title">Custom Solo</h2>
+          <p id="setup-subtitle" class="setup-subtitle">Choose a scenario to set the rules and mechanics.</p>
+        </div>
+        <p id="setup-summary" class="setup-summary"></p>
+      </div>
+      <nav id="setup-stepper" class="setup-stepper" aria-label="Setup steps">
+        <button type="button" class="step-pill" data-goto="0"><span>1</span> Game Mode &amp; Rules</button>
+        <button type="button" class="step-pill" data-goto="1"><span>2</span> Map</button>
+        <button type="button" class="step-pill" data-goto="2" id="step-pill-final"><span>3</span> Character</button>
+      </nav>
+      <div class="setup-pages">
+        <div class="setup-page" data-step="0">
+          <div class="setup-section">
+            <h3 class="setup-step">Game Mode / Preset</h3>
+            <div id="setup-scenarios" class="preset-scenarios"></div>
+            <p id="setup-scenario-desc" class="setup-hint"></p>
+          </div>
+          <div class="setup-section">
+            <h3 class="setup-step">Gameplay Features</h3>
+            <div class="feature-grid">
+              <label class="toggle-card">
+                <input id="setup-garrisons" type="checkbox" />
+                <span><strong>Garrisons</strong><small>Persistent troop defenders with click-drag guard flags &amp; assault.</small></span>
+              </label>
+              <label class="toggle-card">
+                <input id="setup-embodiment" type="checkbox" />
+                <span><strong>Embodied Avatars</strong><small>Drop into your champion (V) with Strike (F) &amp; Spirit AoE Power (E).</small></span>
+              </label>
+            </div>
+          </div>
+          <div class="setup-section">
+            <h3 class="setup-step">Environment</h3>
+            <div class="env-grid">
+              <label class="toggle-card">
+                <input id="setup-free-base" type="checkbox" />
+                <span><strong>Free base placement</strong><small>Scout the map on foot and plant your castle anywhere at match start.</small></span>
+              </label>
+              <label class="toggle-card">
+                <input id="setup-fire" type="checkbox" />
+                <span><strong>Fire &amp; Firestorms</strong><small>Wooden towers &amp; scorched ground burn troops; unlocks Stone Tower firebreaks.</small></span>
+              </label>
+              <label class="toggle-card">
+                <input id="setup-flooding" type="checkbox" />
+                <span><strong>Flooding</strong><small>Riverbanks swell into deep water on a cycle, damaging lakeside towers and dousing fires.</small></span>
+              </label>
+            </div>
+          </div>
+          <div class="setup-section">
+            <div class="setup-step-row">
+              <h3 class="setup-step">Pace &amp; Economy</h3>
+              <button id="setup-tuning-toggle" type="button" class="link-toggle" aria-expanded="false" aria-controls="setup-tuning">Custom rule tuning ▸</button>
+            </div>
+            <div id="setup-presets" class="preset-grid"></div>
+            <div id="setup-tuning" class="tuning-box" hidden>
+              <div id="setup-tuning-fields" class="tuning-grid"></div>
+              <p id="setup-tuning-status" role="status"></p>
+              <button id="setup-tuning-reset" type="button" hidden>Reset custom rules</button>
+            </div>
+          </div>
+        </div>
+        <div class="setup-page" data-step="1" hidden>
+          <div class="setup-section">
+            <div class="setup-step-row">
+              <h3 class="setup-step">Choose your map</h3>
+              <div id="setup-modes-wrap" class="setup-subrow">
+                <div id="setup-modes" class="pill-row"></div>
+              </div>
+            </div>
+            <div id="setup-maps" class="map-grid"></div>
+            <p id="setup-map-desc" class="setup-hint"></p>
+          </div>
+        </div>
+        <div class="setup-page" data-step="2" hidden>
+          <div id="solo-spirit" class="setup-section">
+            <h3 class="setup-step">Choose your character</h3>
+            <div id="setup-spirits" class="spirit-grid"></div>
+          </div>
+          <div class="setup-section">
+            <h3 class="setup-step">Teams</h3>
+            <ol id="setup-seats" class="seats seats-inline"></ol>
+            <p id="setup-note" role="status"></p>
+          </div>
+        </div>
+      </div>
+      <div class="setup-footer">
+        <button id="setup-home" data-back>Back</button>
+        <button id="setup-prev" type="button" hidden>← Back</button>
+        <button id="setup-next" type="button" class="primary">Next: Map →</button>
+        <button id="setup-start" class="primary" hidden>Start match</button>
+      </div>
     </section>
     <section id="online-menu" class="menu-panel" aria-labelledby="online-title" hidden>
       <h2 id="online-title">Online Multiplayer</h2>
@@ -57,6 +150,17 @@
         <button id="balance-toggle" aria-expanded="false" aria-controls="room-balance">Match settings</button>
         <form id="room-balance" hidden novalidate>
           <label>Preset <select id="balance-preset"></select></label>
+          <fieldset>
+            <legend>Gameplay Features</legend>
+            <label class="inline-check"><input id="balance-garrisons" type="checkbox" /> Garrisons (persistent defenders &amp; guard flags)</label>
+            <label class="inline-check"><input id="balance-embodiment" type="checkbox" /> Embodied Avatars (V to embody, F Strike, E Power)</label>
+          </fieldset>
+          <fieldset>
+            <legend>Environment</legend>
+            <label class="inline-check"><input id="balance-free-base" type="checkbox" /> Free base placement (scout &amp; plant castles)</label>
+            <label class="inline-check"><input id="balance-fire" type="checkbox" /> Fire &amp; Firestorms (burning towers, ground fire &amp; Stone Towers)</label>
+            <label class="inline-check"><input id="balance-flooding" type="checkbox" /> Flooding (riverbanks surge into deep water)</label>
+          </fieldset>
           <p>Blank fields use the preset values shown. 60 ticks = 1 second.</p>
           <div id="balance-fields"></div>
           <p id="balance-status" role="status"></p>
@@ -72,6 +176,10 @@
     <section id="options-menu" class="menu-panel" aria-labelledby="options-title" hidden>
       <h2 id="options-title">Settings</h2>
       <button id="options-controller">Controller settings</button>
+      <label class="toggle-card">
+        <input id="options-first-person" type="checkbox" />
+        <span><strong>First-person embodiment (experimental)</strong><small>Swoop into first-person eyes with mouse-look instead of close third-person camera.</small></span>
+      </label>
       <div>
         <h3>Keyboard and mouse</h3>
         <p>Walk with WASD or the arrow keys. Press Q to switch between walking and flying, E to build within reach, and Space to launch troops. Click an enemy castle to aim or press T to cycle targets.</p>
@@ -93,9 +201,8 @@
   </main>
   <footer id="game-controls" hidden>
     <nav id="cards"></nav>
-    <nav id="embodiment-controls" hidden><button id="embody-toggle">Embody <kbd>V</kbd></button><button id="avatar-attack">Strike <kbd>F</kbd></button><button id="avatar-ability" hidden>Ignite <kbd>G</kbd></button></nav>
-    <nav id="garrison-controls" hidden><button id="garrison-rally">Rally <kbd>R</kbd></button><button id="garrison-recall">Recall <kbd>H</kbd></button><button id="garrison-assault">Assault</button></nav>
-    <nav><button id="launch">Launch <kbd>Space</kbd></button><button id="sell">Sell <kbd>X</kbd></button><button id="pause">Pause <kbd>P</kbd></button><button id="controller-open">Controller settings</button><button id="game-menu">Menu <kbd>Esc</kbd></button></nav>
+    <nav id="embodiment-controls" hidden><button id="embody-toggle">Embody <kbd>V</kbd></button><button id="avatar-attack">Strike <kbd>F</kbd></button><button id="avatar-ability" hidden>Ignite <kbd>G</kbd></button><button id="avatar-power" hidden>Power <kbd>E</kbd></button></nav>
+    <nav><button id="launch">Launch <kbd>Space</kbd></button><button id="repair" hidden>Repair <kbd>C</kbd></button><button id="sell">Sell <kbd>X</kbd></button><button id="pause">Pause <kbd>P</kbd></button><button id="controller-open">Controller settings</button><button id="game-menu">Menu <kbd>Esc</kbd></button></nav>
   </footer>
   <dialog id="controller-settings" aria-labelledby="controller-title">
     <h2 id="controller-title">Controller settings</h2>
