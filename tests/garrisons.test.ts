@@ -333,7 +333,7 @@ describe('local defenders: capacity cap, blocked exits, and replenishment policy
     expect(s.troops[0].from).toBe(2 * 11 + 6);
   });
 
-  it('refuses building a tower directly on top of a stationary defender', () => {
+  it('allows building a tower on top of a stationary defender and steps the defender cleanly onto an open tile', () => {
     const cfg = garrisonTestConfig(
       [{ player: 0, id: 'barracks', x: 3, y: 2 }],
       { localDefenders: true, localCapacity: 1 },
@@ -346,11 +346,83 @@ describe('local defenders: capacity cap, blocked exits, and replenishment policy
       { type: 'spirit-mode', player: 0, mode: 'cursor' },
       { type: 'build', player: 0, tower: 'archer', x: cell % s.width, y: Math.floor(cell / s.width) },
     ]);
-    expect(events).toContainEqual({
-      type: 'refused',
-      action: { type: 'build', player: 0, tower: 'archer', x: cell % s.width, y: Math.floor(cell / s.width) },
-      reason: 'occupied',
+    expect(events.filter((e) => e.type === 'refused')).toEqual([]);
+    expect(s.towers.some((t) => t.id === 'archer' && t.cell === cell)).toBe(true);
+    expect(s.troops[0].stationCell).not.toBe(cell);
+    // Defender steps cleanly off the newly built tile over the next ticks.
+    for (let i = 0; i < 60; i++) step(s, cfg);
+    expect(s.troops[0].from).not.toBe(cell);
+    expect(s.troops[0].to).not.toBe(cell);
+  });
+
+  it('directs a spawner to guard any custom tile on the map or stream-assault an enemy castle, and avoids enemy shooter range by default', () => {
+    const cfg = garrisonTestConfig(
+      [
+        { player: 0, id: 'barracks', x: 3, y: 2 },
+        { player: 1, id: 'archer', x: 5, y: 2 }, // Covers (4,2) to the east of barracks, NOT (2,2) to the west
+      ],
+      { localDefenders: true, localCapacity: 2, guardRadius: 2000 },
+    );
+    const s = createMatch(cfg);
+    // Default station cell avoids (4,2) which is inside the enemy archer's range (2.5 cells from (5,2)).
+    for (let i = 0; i < 12; i++) step(s, cfg);
+    expect(s.troops).toHaveLength(1);
+    expect(s.troops[0].stationCell).not.toBe(2 * s.width + 4);
+
+    // Guard flag beyond SPAWNER_RALLY_RANGE (6.5 cells) is refused with 'out-of-reach' (barracks at (3,2) -> open tile (10,0) is ~7.3 cells).
+    const farEvents = step(s, cfg, [{ type: 'spawner-rally', player: 0, x: 3, y: 2, destX: 10, destY: 0 }]);
+    expect(farEvents).toContainEqual(expect.objectContaining({ type: 'refused', reason: 'out-of-reach' }));
+
+    // Plant guard flag within range at (8, 3) (~5.1 cells): existing and newly trained defenders head there!
+    const dest = 3 * s.width + 8;
+    const flagEvents = step(s, cfg, [{ type: 'spawner-rally', player: 0, x: 3, y: 2, destX: 8, destY: 3 }]);
+    expect(flagEvents).toContainEqual({ type: 'spawner-rally', player: 0, uid: 1, cell: dest });
+    expect(s.towers[0].rallyCell).toBe(dest);
+    expect(s.troops[0].stationCell).toBe(dest);
+
+    for (let i = 0; i < 12; i++) step(s, cfg);
+    expect(s.troops.length).toBe(2);
+    expect(s.troops.every((t) => t.stationCell === dest && t.role === 'defend')).toBe(true);
+
+    // Point spawner at enemy castle 1: existing defenders immediately switch to march AND future spawns march automatically!
+    const assaultEvents = step(s, cfg, [{ type: 'spawner-rally', player: 0, x: 3, y: 2, target: 1 }]);
+    expect(assaultEvents).toContainEqual({ type: 'spawner-rally', player: 0, uid: 1, target: 1 });
+    expect(s.towers[0].rallyTarget).toBe(1);
+    expect(s.towers[0].rallyCell).toBeUndefined();
+    expect(s.troops.every((t) => t.role === 'march' && t.target === 1)).toBe(true);
+  });
+
+  it('never spawns defenders into an enclosed dead-end pocket and never lets a trapped troop block unrelated builds', () => {
+    // Barracks at (3,2) has a 1-tile enclosed pocket to its north at (3,1) surrounded by rocks at (2,1), (4,1), (3,0),
+    // while its south/east/west exits are open to the board.
+    const cfg = garrisonTestConfig(
+      [{ player: 0, id: 'barracks', x: 3, y: 2 }],
+      { localDefenders: true, localCapacity: 2 },
+      [
+        '...#.......',
+        '..#.#......',
+        '1.........2',
+        '...........',
+        '...........',
+      ],
+    );
+    const s = createMatch(cfg);
+    for (let i = 0; i < 25; i++) step(s, cfg);
+    expect(s.troops).toHaveLength(2);
+    const pocket = 1 * s.width + 3;
+    expect(s.troops.every((t) => t.stationCell !== pocket && t.from !== pocket)).toBe(true);
+
+    // Even if a troop somehow exists inside the pocket, building on an unrelated open tile is still allowed.
+    s.troops.push({
+      uid: 999, id: 'soldier', player: 1, target: 0, hp: 6,
+      from: pocket, to: pocket, progress: 0, role: 'defend', stationCell: pocket, engagedWith: null, meleeTimer: 10,
     });
+    const buildEvents = step(s, cfg, [
+      { type: 'spirit-mode', player: 0, mode: 'cursor' },
+      { type: 'build', player: 0, tower: 'archer', x: 2, y: 3 },
+    ]);
+    expect(buildEvents.filter((e) => e.type === 'refused')).toEqual([]);
+    expect(s.towers.some((t) => t.id === 'archer' && t.cell === 3 * s.width + 2)).toBe(true);
   });
 });
 
@@ -554,7 +626,7 @@ describe('allies, shooters, and sold or fire-destroyed spawners', () => {
       ],
       { localDefenders: true, localCapacity: 1 },
     );
-    patchShooter(cfg, 'archer', { fireTicks: 5, damage: 3 });
+    patchShooter(cfg, 'archer', { range: 3500, fireTicks: 5, damage: 3 });
     patchSpawner(cfg, 'barracks', { spawnTicks: 10 });
     const s = createMatch(cfg);
     let shots = 0, deaths = 0;

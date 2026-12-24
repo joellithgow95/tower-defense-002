@@ -5,6 +5,9 @@
   "description": "Fortified matches with deeper starting reserves, heavier archers, and a Watchtower that targets the strongest enemy.",
   "maps": [
     "rocky-pass",
+    "courtyard-clash",
+    "shattered-quarry",
+    "floodplain-crossing",
     "drowned-woods",
     "three-crowns",
     "four-crossroads"

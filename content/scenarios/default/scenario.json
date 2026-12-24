@@ -5,6 +5,9 @@
   "description": "The shared base game across every standard map, spirit, tower, troop, terrain kind and map machine.",
   "maps": [
     "rocky-pass",
+    "courtyard-clash",
+    "shattered-quarry",
+    "floodplain-crossing",
     "drowned-woods",
     "three-crowns",
     "four-crossroads"

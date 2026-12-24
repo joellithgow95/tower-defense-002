@@ -3,8 +3,8 @@
  * and launches waves at the weakest enemy once its garrison fills up.
  * Its spirit stays on its castle and flies as the wisp to build anywhere on its land, unless it is a keeper (below).
  */
-import { blockedCells, cellCosts, distances, nextStep } from './grid';
-import { CELL, alive, checkBuild, enemies, garrisonRoom, inTerritory, machineInReach, players, spawnerLocalCap, spiritDef, walkable } from './sim';
+import { blockedCells, cellCosts, distances, nextStep, terrainAt } from './grid';
+import { CELL, alive, checkBuild, checkPlaceBase, enemies, garrisonRoom, hasBase, inReach, inTerritory, machineInReach, players, spawnerLocalCap, spiritDef, walkable } from './sim';
 import type { Action, Config, Player, SpiritMode, State } from './types';
 
 export interface BotOptions {
@@ -32,8 +32,37 @@ export function createBot(player: Player, seed: number, options: BotOptions = {}
   let attackShare = 60 + (random() % 41);
   const maxShooters = 7 + (random() % 2);
   const keeper = options.keeper ? createKeeper(player, seed) : null;
+  let scoutGoal: number | null = null;
+  let scoutDir = { x: 0, y: 0 };
   return (s: State, cfg: Config): Action[] => {
     if (s.winner !== null || !alive(s, player)) return [];
+    if (!hasBase(s, player)) {
+      if (scoutGoal === null || checkPlaceBase(s, cfg, player, scoutGoal % s.width, Math.floor(scoutGoal / s.width), true) !== null) {
+        scoutGoal = pickBaseSite(s, cfg, player, random);
+      }
+      if (scoutGoal === null) return [];
+      const gx = scoutGoal % s.width, gy = Math.floor(scoutGoal / s.width);
+      if (inReach(s, cfg, player, scoutGoal) && checkPlaceBase(s, cfg, player, gx, gy) === null) {
+        const out: Action[] = [];
+        if (scoutDir.x || scoutDir.y) {
+          scoutDir = { x: 0, y: 0 };
+          out.push({ type: 'spirit-move', player, x: 0, y: 0 });
+        }
+        out.push({ type: 'place-base', player, x: gx, y: gy });
+        scoutGoal = null;
+        return out;
+      }
+      if (s.tick % 6 !== 0) return [];
+      const sp = s.spirits[player];
+      const dx = gx * CELL - sp.x, dy = gy * CELL - sp.y;
+      const nx = Math.abs(dx) > CELL / 4 ? Math.sign(dx) : 0;
+      const ny = Math.abs(dy) > CELL / 4 ? Math.sign(dy) : 0;
+      if (nx !== scoutDir.x || ny !== scoutDir.y) {
+        scoutDir = { x: nx, y: ny };
+        return [{ type: 'spirit-move', player, x: nx, y: ny }];
+      }
+      return [];
+    }
     // While the keeper is out walking, the bot doesn't fly off to build.
     if (keeper) {
       const walk = keeper(s, cfg);
@@ -44,7 +73,7 @@ export function createBot(player: Player, seed: number, options: BotOptions = {}
     // Mode changes and the move go in the same tick; actions apply in order.
     const as = (mode: SpiritMode, action: Action): Action[] =>
       s.spirits[player].mode === mode ? [action] : [{ type: 'spirit-mode', player, mode }, action];
-    const foes = players(s).filter((q) => alive(s, q) && enemies(s, player, q));
+    const foes = players(s).filter((q) => alive(s, q) && hasBase(s, q) && enemies(s, player, q));
     const castleArmy = Object.values(s.garrison[player]).reduce((a, b) => a + b, 0);
     const defenderArmy = cfg.garrisons?.localDefenders
       ? s.troops.filter((t) => t.player === player && t.role === 'defend' && t.hp > 0).length
@@ -90,6 +119,35 @@ export function createBot(player: Player, seed: number, options: BotOptions = {}
   };
 }
 
+/** Pick a defensible base location during free-base-placement: favors natural rock cover and reasonable walking distance. */
+function pickBaseSite(s: State, cfg: Config, player: Player, random: () => number): number | null {
+  const sp = s.spirits[player];
+  const sx = Math.round(sp.x / CELL), sy = Math.round(sp.y / CELL);
+  const scored: { cell: number; score: number }[] = [];
+  for (let y = 0; y < s.height; y++) {
+    for (let x = 0; x < s.width; x++) {
+      if (checkPlaceBase(s, cfg, player, x, y, true) !== null) continue;
+      let cover = 0;
+      for (let dy = -2; dy <= 2; dy++) {
+        for (let dx = -2; dx <= 2; dx++) {
+          const nx = x + dx, ny = y + dy;
+          if (nx < 0 || ny < 0 || nx >= s.width || ny >= s.height) continue;
+          if (!terrainAt(s, cfg, ny * s.width + nx).troops) cover++;
+        }
+      }
+      const walkDist = Math.abs(x - sx) + Math.abs(y - sy);
+      // Prefer moderate travel (2..6 tiles) with rock cover nearby, plus seeded variety.
+      const distPenalty = walkDist > 6 ? (walkDist - 6) * 4 : walkDist === 0 ? 4 : 0;
+      const edgeBonus = x === 0 || x === s.width - 1 || y === 0 || y === s.height - 1 ? 2 : 0;
+      const score = Math.min(cover, 5) * 4 + edgeBonus - distPenalty + (random() % 7);
+      scored.push({ cell: y * s.width + x, score });
+    }
+  }
+  if (!scored.length) return null;
+  scored.sort((a, b) => b.score - a.score || a.cell - b.cell);
+  return scored[0].cell;
+}
+
 /** Pick a valid cell for `tower`: shooters near an enemy route, spawners anywhere on our land (preferring off-route). */
 function pickBuildCell(
   s: State,
@@ -112,7 +170,7 @@ function pickBuildCell(
   for (let y = 0; y < s.height; y++) {
     for (let x = 0; x < s.width; x++) {
       const cell = y * s.width + x;
-      if (blocked[cell] || !inTerritory(s, cfg.rules, player, cell)) continue;
+      if (blocked[cell] || !inTerritory(s, cfg.rules, player, cell, cfg.content.towers)) continue;
       if (def.kind === 'shooter') {
         const adjacent = path.some((c) => Math.abs((c % s.width) - x) + Math.abs(Math.floor(c / s.width) - y) <= 1);
         if (adjacent) primary.push(cell);

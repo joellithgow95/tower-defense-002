@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { createBot } from '../src/core/bot';
+import { materializeMap, withMapSeed } from '../src/core/mapgen';
 import { configFor, defaultConfig as cfg, maps } from '../src/core/maps';
-import { Match } from '../src/core/match';
+import { Match, fingerprint, runReplay } from '../src/core/match';
 import { blockedCells, cellCosts, distances, neighbours, nextStep, terrainAt } from '../src/core/grid';
 import { CELL, checkBuild, createMatch, step, walkable } from '../src/core/sim';
 import type { Action, Config, State } from '../src/core/types';
@@ -138,5 +139,82 @@ describe('what blocks', () => {
     step(s, config, [fly]);
     expect([0, 1, 2, 3, 4, 5].map((x) => checkBuild(s, config, 0, 'archer', x, 0)))
       .toEqual([null, 'cant-build-here', 'cant-build-here', 'cant-build-here', 'cant-build-here', null]);
+  });
+});
+
+describe('procedural random rocks (Shattered Quarry)', () => {
+  const countRocks = (rows: string[]) => rows.join('').split('').filter((c) => c === '#').length;
+
+  it('deterministically varies rock count and placement across seeds while staying valid and connected', () => {
+    const map = maps['shattered-quarry'];
+    expect(map.randomRocks).toBeDefined();
+
+    // Same seed -> exact same layout.
+    const a = materializeMap(map, 12345);
+    const b = materializeMap(map, 12345);
+    expect(a.rows).toEqual(b.rows);
+    expect(a.randomRocks).toBeUndefined();
+
+    // Across 40 seeds, both rock count and rock placement vary, and every generated board passes problems().
+    const counts = new Set<number>();
+    const layouts = new Set<string>();
+    for (let seed = 1; seed <= 40; seed++) {
+      const seeded = withMapSeed(configFor({ map: 'shattered-quarry', mode: 'duel' }), seed);
+      expect(problems(seeded)).toEqual([]);
+      const n = countRocks(seeded.map.rows);
+      expect(n).toBeGreaterThanOrEqual(map.randomRocks!.min);
+      expect(n).toBeLessThanOrEqual(map.randomRocks!.max);
+      counts.add(n);
+      layouts.add(seeded.map.rows.join('\n'));
+    }
+    expect(counts.size).toBeGreaterThanOrEqual(5);
+    expect(layouts.size).toBeGreaterThanOrEqual(35);
+  });
+
+  it('replays a randomized Shattered Quarry match to the exact same fingerprint', () => {
+    const seeded = withMapSeed(configFor({ map: 'shattered-quarry', mode: 'duel' }), 777);
+    const match = new Match(seeded);
+    const bots = [createBot(0, 777), createBot(1, 778)];
+    for (let i = 0; i < 60 * 10; i++) {
+      match.step(bots.flatMap((bot) => bot(match.state, seeded)));
+    }
+    const replay = JSON.parse(JSON.stringify(match.replay()));
+    expect(replay.config.map.rows).toEqual(seeded.map.rows);
+    expect(fingerprint(runReplay(replay))).toBe(fingerprint(match.state));
+  });
+
+  it('generates Floodplain Crossing as a square 14x14 map with randomized winding river, bridges, shallow banks, and light rocks', () => {
+    const map = maps['floodplain-crossing'];
+    expect(map).toBeDefined();
+    expect(map.rows).toHaveLength(14);
+    expect(map.rows[0]).toHaveLength(14);
+    expect(map.randomRiver).toBeDefined();
+    expect(map.randomRocks).toBeDefined();
+
+    // Same seed -> exact same layout.
+    const a = materializeMap(map, 2026);
+    const b = materializeMap(map, 2026);
+    expect(a.rows).toEqual(b.rows);
+    expect(a.randomRiver).toBeUndefined();
+    expect(a.randomRocks).toBeUndefined();
+
+    // Across 35 seeds, every map passes problems(), has deep river + shallow banks + bridges + 3..7 rocks, and varies widely.
+    const layouts = new Set<string>();
+    const riverSignatures = new Set<string>();
+    for (let seed = 1; seed <= 35; seed++) {
+      const seeded = withMapSeed(configFor({ map: 'floodplain-crossing', mode: 'duel' }), seed);
+      expect(problems(seeded)).toEqual([]);
+      const flat = seeded.map.rows.join('');
+      expect(flat).toContain('~');
+      expect(flat).toContain(',');
+      expect(flat).toContain('=');
+      const rocks = countRocks(seeded.map.rows);
+      expect(rocks).toBeGreaterThanOrEqual(map.randomRocks!.min);
+      expect(rocks).toBeLessThanOrEqual(map.randomRocks!.max);
+      layouts.add(seeded.map.rows.join('\n'));
+      riverSignatures.add(flat.replace(/[^~=]/g, '.'));
+    }
+    expect(layouts.size).toBeGreaterThanOrEqual(30);
+    expect(riverSignatures.size).toBeGreaterThanOrEqual(20);
   });
 });

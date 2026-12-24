@@ -5,6 +5,9 @@
   "description": "Wooden towers and spawners can catch fire and spread flames orthogonally. Build Stone Towers as firebreaks to shield your maze.",
   "maps": [
     "rocky-pass",
+    "courtyard-clash",
+    "shattered-quarry",
+    "floodplain-crossing",
     "drowned-woods",
     "three-crowns",
     "four-crossroads"

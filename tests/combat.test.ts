@@ -135,3 +135,40 @@ describe('targeting content and replay', () => {
     }
   });
 });
+
+describe('shooter towers attacking enemy buildings', () => {
+  it('prioritizes enemy troops first, then damages and destroys enemy buildings with health while ignoring allies and ruins', () => {
+    const cfg = combatConfig();
+    cfg.content.towers.barracks = { ...cfg.content.towers.barracks, health: 4 };
+    cfg.map.startingTowers = [
+      { player: 0, id: 'archer', x: 4, y: 2 },
+      { player: 1, id: 'barracks', x: 4, y: 1 }, // ally building (must never be shot)
+      { player: 2, id: 'barracks', x: 5, y: 2 }, // enemy building in range (4 HP)
+    ];
+    const s = createMatch(cfg);
+    s.towers[0].timer = 1;
+    s.garrison[2].soldier = 4;
+
+    // With an enemy troop in range, the archer shoots the troop first and leaves the enemy building untouched.
+    addTroop(s, 500, 2, 10, 6, 2);
+    const e1 = step(s, cfg);
+    expect(e1).toContainEqual(expect.objectContaining({ type: 'shot', target: 500 }));
+    expect(s.towers.find((t) => t.player === 2)?.hp).toBe(4);
+
+    // Once no troop is in range, the archer shoots the enemy building (2 damage) and destroys it on the second shot.
+    s.troops = [];
+    s.towers[0].timer = 1;
+    const e2 = step(s, cfg);
+    expect(e2).toContainEqual(expect.objectContaining({ type: 'shot', tower: 3 }));
+    expect(s.towers.find((t) => t.uid === 3)?.hp).toBe(2);
+    expect(s.towers.find((t) => t.player === 1)?.hp).toBe(4);
+
+    s.towers[0].timer = 1;
+    const e3 = step(s, cfg);
+    expect(e3).toContainEqual(expect.objectContaining({ type: 'shot', tower: 3 }));
+    expect(e3).toContainEqual({ type: 'tower-destroyed', uid: 3, cell: 2 * s.width + 5, player: 2 });
+    expect(s.towers.some((t) => t.uid === 3)).toBe(false);
+    // Excess garrison from the destroyed enemy spawner is trimmed to 0.
+    expect(s.garrison[2].soldier).toBe(0);
+  });
+});
