@@ -552,7 +552,9 @@ function apply(s: State, cfg: Config, a: Action, events: GameEvent[]) {
         return refuse('outside');
       }
       const cell = a.y! * s.width + a.x!;
-      const atCell = s.towers.find((t) => t.cell === cell && t.demolish === 0 && isCombustible(cfg, t) && t.fire?.phase !== 'burning');
+      const atCell = s.towers.find(
+        (t) => t.cell === cell && t.demolish === 0 && enemies(s, a.player, t.player) && isCombustible(cfg, t) && t.fire?.phase !== 'burning',
+      );
       if (!atCell) return refuse('no-target');
       const tx = (atCell.cell % s.width) * CELL, ty = Math.floor(atCell.cell / s.width) * CELL;
       if ((tx - spirit.avatar.x) ** 2 + (ty - spirit.avatar.y) ** 2 > rangeSquared) return refuse('out-of-reach');
@@ -1296,7 +1298,7 @@ export function avatarAttackTarget(s: State, cfg: Config, player: Player): Troop
   return target;
 }
 
-/** Nearest standing non-burning combustible wood tower within `player`'s embodied avatar `abilityRange`, lowest uid on tie. */
+/** Nearest standing non-burning enemy combustible wood tower within `player`'s embodied avatar `abilityRange`, lowest uid on tie. */
 export function avatarIgniteTarget(s: State, cfg: Config, player: Player): Tower | null {
   const emb = cfg.embodiment;
   const avatar = s.spirits[player]?.avatar;
@@ -1304,7 +1306,7 @@ export function avatarIgniteTarget(s: State, cfg: Config, player: Player): Tower
   const rangeSquared = ((emb.abilityRange ?? 0) * UNITS_PER_THOUSANDTH) ** 2;
   let target: Tower | null = null, bestDistance = rangeSquared + 1;
   for (const t of s.towers) {
-    if (t.demolish > 0 || !isCombustible(cfg, t) || t.fire?.phase === 'burning') continue;
+    if (t.demolish > 0 || !enemies(s, player, t.player) || !isCombustible(cfg, t) || t.fire?.phase === 'burning') continue;
     const tx = (t.cell % s.width) * CELL, ty = Math.floor(t.cell / s.width) * CELL;
     const distance = (tx - avatar.x) ** 2 + (ty - avatar.y) ** 2;
     if (distance > rangeSquared) continue;

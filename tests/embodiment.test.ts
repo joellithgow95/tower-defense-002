@@ -511,6 +511,45 @@ describe('embodiment mechanic: avatar-ability (ignite) and maze-breaching sacrif
       reason: 'not-available',
     });
   });
+
+  it('never ignites own or allied wooden towers via auto-target or explicit coordinates', () => {
+    const cfg = embodiedTestConfig({
+      rows: [
+        '1.......2',
+        '.........',
+        '....3....',
+      ],
+      teams: [0, 0, 1],
+      startingTowers: [
+        { player: 0, id: 'archer', x: 3, y: 1 }, // own wood (uid 1)
+        { player: 1, id: 'archer', x: 5, y: 1 }, // allied wood (uid 2)
+      ],
+      embodiment: { ability: 'ignite', abilityCooldownTicks: 2, abilityRange: 2000 },
+      fire: { ignitionTick: 36_000, ignitionIntervalTicks: 36_000, telegraphTicks: 20, spreadTicks: 100, burnTickInterval: 10, burnDamage: 4 },
+    });
+    const s = createMatch(cfg);
+    step(s, cfg, [{ type: 'spirit-mode', player: 0, mode: 'embodied' }]);
+    s.spirits[0].avatar!.x = 4 * CELL;
+    s.spirits[0].avatar!.y = 1 * CELL;
+
+    expect(avatarIgniteTarget(s, cfg, 0)).toBeNull();
+    expect(step(s, cfg, [{ type: 'avatar-ability', player: 0 }])).toContainEqual({
+      type: 'refused',
+      action: { type: 'avatar-ability', player: 0 },
+      reason: 'no-target',
+    });
+    expect(step(s, cfg, [{ type: 'avatar-ability', player: 0, x: 3, y: 1 }])).toContainEqual({
+      type: 'refused',
+      action: { type: 'avatar-ability', player: 0, x: 3, y: 1 },
+      reason: 'no-target',
+    });
+    expect(step(s, cfg, [{ type: 'avatar-ability', player: 0, x: 5, y: 1 }])).toContainEqual({
+      type: 'refused',
+      action: { type: 'avatar-ability', player: 0, x: 5, y: 1 },
+      reason: 'no-target',
+    });
+    expect(s.towers.every((t) => t.fire === undefined)).toBe(true);
+  });
 });
 
 describe('embodiment mechanic: manifest registration and validation', () => {
