@@ -3,7 +3,8 @@ import * as THREE from 'three';
 import { createBot } from '../src/core/bot';
 import { defaultConfig } from '../src/core/maps';
 import { Match, fingerprint } from '../src/core/match';
-import { PLAYER_COLORS, defaultModelTheme, modelThemeFor, spiritModel, towerModel, troopModel, type ModelTheme } from '../src/game/models';
+import { configForScenario, scenarioTheme } from '../src/core/scenarios';
+import { PLAYER_COLORS, defaultModelTheme, modelThemeFor, resolveModelTheme, spiritModel, towerModel, troopModel, type ModelTheme } from '../src/game/models';
 
 function meshes(group: THREE.Group): THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMaterial | THREE.MeshBasicMaterial>[] {
   return group.children.filter((child) => child instanceof THREE.Mesh);
@@ -82,5 +83,61 @@ describe('model themes', () => {
       return { replay: match.replay(), fingerprint: fingerprint(match.state) };
     }
     expect(play(modelThemeFor('preview'))).toEqual(play(defaultModelTheme));
+  });
+
+  it('applies stronghold-trial theme overrides and ignores unknown model names safely', () => {
+    const theme = resolveModelTheme(defaultModelTheme, scenarioTheme('stronghold-trial'));
+    const roundArcher = towerModel('archer', 0, false, defaultModelTheme);
+    const squareArcher = towerModel('archer', 0, false, theme);
+    const watchtower = towerModel('stronghold_watchtower', 0, false, theme);
+
+    // stronghold-trial renders archer as square-watchtower and stronghold_watchtower as round-watchtower.
+    expect(meshes(squareArcher)[0].geometry.type).toBe('BoxGeometry');
+    expect(meshes(watchtower)[0].geometry.type).toBe('CylinderGeometry');
+    expect(meshes(watchtower).map((m) => m.geometry)).toEqual(meshes(roundArcher).map((m) => m.geometry));
+    expect(colors(squareArcher)).toContain(PLAYER_COLORS[0]);
+    expect(colors(watchtower)).toContain(PLAYER_COLORS[0]);
+    // Unchanged default models remain mapped.
+    expect(towerModel('barracks', 0, false, theme).children.length).toBeGreaterThan(1);
+    expect(troopModel('soldier', 0, theme).children.length).toBeGreaterThan(1);
+
+    // Unknown model names fall back cleanly without breaking existing or placeholder rendering.
+    const withUnknown = resolveModelTheme(defaultModelTheme, {
+      towers: { archer: 'nonexistent-model', custom_tower: 'nonexistent-model' },
+      troops: { soldier: 'missing-troop' },
+      spirits: { wisp: 'missing-spirit' },
+    });
+    expect(meshes(towerModel('archer', 0, false, withUnknown))[0].geometry.type).toBe('CylinderGeometry');
+    expect(meshes(towerModel('custom_tower', 1, false, withUnknown)).map((m) => m.geometry.type)).toEqual(['BoxGeometry']);
+    expect(troopModel('soldier', 0, withUnknown).children.length).toBeGreaterThan(1);
+    expect(spiritModel('wisp', 'walk', 0, withUnknown).children.length).toBeGreaterThan(1);
+  });
+
+  it('keeps stronghold-trial fingerprints and replay data identical across themes and free of theme data', () => {
+    const scenarioOverrides = scenarioTheme('stronghold-trial');
+    const scenarioModelTheme = resolveModelTheme(defaultModelTheme, scenarioOverrides);
+    const previewComposed = modelThemeFor('preview', scenarioOverrides);
+
+    function play(theme: ModelTheme) {
+      const cfg = configForScenario('stronghold-trial', { map: 'rocky-pass', mode: 'duel' });
+      expect('theme' in cfg).toBe(false);
+      const match = new Match(cfg);
+      const bots = [createBot(0, 19), createBot(1, 20)];
+      while (match.state.tick < 600 && match.state.winner === null) {
+        match.step(bots.flatMap((bot) => bot(match.state, match.config)));
+        if (match.state.tick % 30 === 0) {
+          for (const t of match.state.towers) towerModel(t.id, t.player, false, theme);
+          for (const t of match.state.troops) troopModel(t.id, t.player, theme);
+          for (const [player, sp] of match.state.spirits.entries()) spiritModel(sp.id, sp.mode, player, theme);
+        }
+      }
+      const replay = match.replay();
+      expect('theme' in replay.config).toBe(false);
+      return { replay, fingerprint: fingerprint(match.state) };
+    }
+
+    const withDefault = play(defaultModelTheme);
+    expect(play(scenarioModelTheme)).toEqual(withDefault);
+    expect(play(previewComposed)).toEqual(withDefault);
   });
 });

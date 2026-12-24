@@ -1,10 +1,11 @@
 /**
  * The browser's half of online play: runs the match only as far as the server has confirmed,
  * applying each action on the tick the server stamped it with. No networking here, so tests can drive it.
- * The caller resolves the start message's map, mode and settings into a config (src/core/maps.ts),
- * so this file needs no map files.
+ * The caller resolves the start message's scenario, map, mode and settings into a config (src/core/scenarios.ts),
+ * so this file needs no map or scenario files.
  */
 import { createBot } from '../core/bot';
+import { SCENARIO_VERSION, defaultScenarioId } from '../core/scenario';
 import { withSpirits } from '../core/sim';
 import { Match, fingerprint } from '../core/match';
 import type { Action, Config, GameEvent } from '../core/types';
@@ -22,11 +23,22 @@ export class Lockstep {
   readonly config: Config;
 
   constructor(start: Start, config: Config) {
-    // Every browser must play the same map with the same players, or the matches drift apart.
-    if (config.map.id !== start.map || config.teams.length !== start.humans.length) {
-      throw new Error(`This room plays ${start.map} with ${start.humans.length} players, not ${config.map.id} with ${config.teams.length}.`);
+    // Every browser must play the same scenario, map and player count, or the matches drift apart.
+    const configScenario = config.scenario?.id ?? defaultScenarioId;
+    const configVersion = config.scenario?.version ?? SCENARIO_VERSION;
+    if (
+      configScenario !== start.scenario ||
+      configVersion !== start.scenarioVersion ||
+      config.map.id !== start.map ||
+      config.teams.length !== start.humans.length
+    ) {
+      throw new Error(
+        `This room plays ${start.scenario} (v${start.scenarioVersion}) on ${start.map} with ${start.humans.length} players, not ${configScenario} (v${configVersion}) on ${config.map.id} with ${config.teams.length}.`,
+      );
     }
-    this.config = withSpirits(config, start.spirits);
+    const availableSpirits = Object.keys(config.content.spirits);
+    const spirits = start.spirits.map((id, p) => (Object.hasOwn(config.content.spirits, id) ? id : availableSpirits[p % availableSpirits.length]));
+    this.config = withSpirits(config, spirits);
     this.match = new Match(this.config);
     // Empty seats are bots. Every browser runs the same bots with the same seed, so their moves match too.
     this.bots = start.humans.flatMap((human, p) => (human ? [] : [createBot(p, start.seed + p)]));

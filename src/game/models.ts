@@ -3,7 +3,7 @@
  * Art ideas start here: change a colour or add a shape, save, and look at the game.
  */
 import * as THREE from 'three';
-import type { Player, SpiritMode } from '../core/types';
+import type { Player, ScenarioThemeOverrides, SpiritMode } from '../core/types';
 
 type ModelBuilder = (group: THREE.Group, color: number) => void;
 
@@ -177,14 +177,45 @@ export const defaultModelTheme: ModelTheme = {
 };
 
 /** A local art experiment. All other models use the default artwork. */
+const previewOverrides: ScenarioThemeOverrides = {
+  towers: { archer: 'square-watchtower' },
+};
 const previewModelTheme: ModelTheme = {
   ...defaultModelTheme,
   towers: { ...defaultModelTheme.towers, archer: 'square-watchtower' },
 };
 
-/** Choose a theme using a local URL parameter; unknown names use the default. */
-export function modelThemeFor(name: string | null): ModelTheme {
-  return name === 'preview' ? previewModelTheme : defaultModelTheme;
+function mergeThemeSection<T extends string>(
+  table: Record<T, unknown>,
+  base: Readonly<Partial<Record<string, T>>>,
+  overrides?: Readonly<Record<string, string>>,
+): Readonly<Partial<Record<string, T>>> {
+  if (!overrides) return { ...base };
+  const merged: Partial<Record<string, T>> = { ...base };
+  for (const [id, model] of Object.entries(overrides)) {
+    if (Object.hasOwn(table, model)) merged[id] = model as T;
+  }
+  return merged;
+}
+
+/** Merge presentation-only scenario theme overrides onto a base theme, safely ignoring unknown model names. */
+export function resolveModelTheme(base: ModelTheme, overrides?: ScenarioThemeOverrides): ModelTheme {
+  if (!overrides) return base;
+  return {
+    towers: mergeThemeSection(towerModels, base.towers, overrides.towers),
+    troops: mergeThemeSection(troopModels, base.troops, overrides.troops),
+    spirits: mergeThemeSection(spiritModels, base.spirits, overrides.spirits),
+  };
+}
+
+/**
+ * Choose a theme using a local URL parameter and optional scenario overrides; unknown names use the default.
+ * A local `?theme=preview` composes cleanly on top of scenario artwork without affecting simulation state.
+ */
+export function modelThemeFor(name: string | null, scenarioOverrides?: ScenarioThemeOverrides): ModelTheme {
+  if (!scenarioOverrides) return name === 'preview' ? previewModelTheme : defaultModelTheme;
+  const withScenario = resolveModelTheme(defaultModelTheme, scenarioOverrides);
+  return name === 'preview' ? resolveModelTheme(withScenario, previewOverrides) : withScenario;
 }
 
 function mappedModel<T>(table: Record<string, T>, mapping: Readonly<Partial<Record<string, string>>>, id: string): T | undefined {
