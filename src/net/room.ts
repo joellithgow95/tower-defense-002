@@ -3,6 +3,7 @@
  * and tests drive it directly. It never runs the game; it only orders actions and keeps the turn clock.
  */
 import { MAP_ID, type Mode, defaultChoice, defaultMatchSettings, isMode, modes, parseMatchSettings } from '../core/config';
+import { CONTENT_ID, SCENARIO_ID, SCENARIO_VERSION, defaultScenarioId, parseScenarioMatchSettings } from '../core/scenario';
 import spiritContent from '../../content/spirits.json';
 import { defaultSpirits } from '../core/sim';
 import type { Action } from '../core/types';
@@ -17,9 +18,10 @@ interface Person { name: string; send: (m: ServerMessage) => void; online: boole
 export class RoomCore {
   phase: 'lobby' | 'playing' = 'lobby';
   /**
-   * The map's id and the mode. The room has no map files (the server isn't built with them), so it checks only
-   * that the id looks like one; the host's game offers only maps that support the mode.
+   * The scenario, map id and mode. The room has no scenario or map files (the server isn't built with them),
+   * so it checks only that their ids are valid; the host's game offers only valid combinations.
    */
+  scenario: string = defaultScenarioId;
   map: string = defaultChoice.map;
   mode: Mode = defaultChoice.mode;
   /** Selected in the lobby, frozen for the duration of each match and retained on return to the lobby. */
@@ -94,8 +96,14 @@ export class RoomCore {
       if (m.seat !== null) this.seats[m.seat] = client;
       this.broadcastRoom();
     } else if (m.t === 'setup' && isHost && this.phase === 'lobby' && isMode(m.mode) && typeof m.map === 'string' && MAP_ID.test(m.map) && m.map.length <= 40) {
+      const nextScenario = m.scenario === undefined ? this.scenario : m.scenario;
+      if (typeof nextScenario !== 'string' || !SCENARIO_ID.test(nextScenario) || nextScenario.length > 40) return;
+      const scenarioChanged = nextScenario !== this.scenario;
+      this.scenario = nextScenario;
       this.map = m.map;
       this.mode = m.mode;
+      // Reset overrides when switching scenarios so stale overrides from another scenario do not leak.
+      if (scenarioChanged) this.settings = parseMatchSettings(defaultMatchSettings);
       const size = modes[m.mode].teams.length;
       const overflow = this.seats.slice(size).filter((seat) => seat !== null);
       this.seats = Array.from({ length: size }, (_, i) => this.seats[i] ?? null);
@@ -103,15 +111,24 @@ export class RoomCore {
         const free = this.seats.indexOf(null);
         if (free >= 0) this.seats[free] = client;
       }
-      this.spirits = this.seatSpirits();
+      this.spirits = scenarioChanged ? defaultSpirits(size) : this.seatSpirits();
       this.broadcastRoom();
     } else if (m.t === 'settings' && isHost && this.phase === 'lobby') {
       // An invalid message leaves the room's last valid settings intact, like other lobby setup messages.
-      try { this.settings = parseMatchSettings(m.settings); } catch { return; }
+      try {
+        this.settings = this.scenario === defaultScenarioId
+          ? parseMatchSettings(m.settings)
+          : parseScenarioMatchSettings(m.settings);
+      } catch { return; }
       this.broadcastRoom();
     } else if (m.t === 'spirit' && this.phase === 'lobby') {
       const seat = this.seats.indexOf(client);
-      if (seat < 0 || typeof m.spirit !== 'string' || !(m.spirit in spiritContent)) return;
+      const validSpirit = typeof m.spirit === 'string' && (
+        this.scenario === defaultScenarioId
+          ? Object.hasOwn(spiritContent, m.spirit)
+          : CONTENT_ID.test(m.spirit) && m.spirit.length <= 40
+      );
+      if (seat < 0 || !validSpirit) return;
       this.spirits[seat] = m.spirit;
       this.broadcastRoom();
     } else if (m.t === 'start' && isHost && this.phase === 'lobby') {
@@ -164,7 +181,7 @@ export class RoomCore {
   }
 
   private startMessage(): ServerMessage {
-    return { t: 'start', map: this.map, mode: this.mode, settings: structuredClone(this.settings), seed: this.seed, humans: this.humans, spirits: this.seatSpirits(), actions: this.actions.filter((a) => a.tick < this.upTo), upTo: this.upTo };
+    return { t: 'start', scenario: this.scenario, scenarioVersion: SCENARIO_VERSION, map: this.map, mode: this.mode, settings: structuredClone(this.settings), seed: this.seed, humans: this.humans, spirits: this.seatSpirits(), actions: this.actions.filter((a) => a.tick < this.upTo), upTo: this.upTo };
   }
 
   /** One spirit per seat: the one chosen for it, or the default. */
@@ -184,7 +201,7 @@ export class RoomCore {
     for (const [id, p] of this.people) {
       if (!p.online) continue;
       const seat = this.seats.indexOf(id);
-      p.send({ t: 'room', phase: this.phase, map: this.map, mode: this.mode, settings: structuredClone(this.settings), seats, watching, you: seat >= 0 ? seat : null, host: id === this.host });
+      p.send({ t: 'room', phase: this.phase, scenario: this.scenario, map: this.map, mode: this.mode, settings: structuredClone(this.settings), seats, watching, you: seat >= 0 ? seat : null, host: id === this.host });
     }
   }
 }

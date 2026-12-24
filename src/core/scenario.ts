@@ -12,6 +12,7 @@ import {
   content as sharedContentDefaults,
   gameRules as sharedRulesDefaults,
   isMode,
+  matchPresets,
   modes,
   numericOverrides,
   objectAt,
@@ -22,10 +23,12 @@ import {
 } from './config';
 import { castleCells } from './sim';
 import type {
+  BalanceOverrides,
   Config,
   Content,
   MachineDef,
   MapDef,
+  MatchPresetId,
   MatchSettings,
   Objective,
   Rules,
@@ -866,4 +869,63 @@ export function scenarioProblemsIn(
     for (const p of scenarioManifestProblems(byId.get(id), id, availableMaps, shared)) out.add(p);
   }
   return [...out];
+}
+
+const MAX_OVERRIDE_ENTRIES = 64;
+const shooterOnlyFields = ['range', 'fireTicks', 'damage'] as const;
+const spawnerOnlyFields = ['spawnTicks', 'garrison'] as const;
+const allTowerOverrideFields = { ...shooterOverrideBounds, ...spawnerOverrideBounds };
+
+/**
+ * Worker-safe structural match settings parser for non-default scenarios.
+ * Validates preset, bounded rule/troop/tower numeric overrides, and valid content IDs without loading
+ * scenario manifests; browsers still validate strictly against the scenario's resolved Content.
+ */
+export function parseScenarioMatchSettings(value: unknown): MatchSettings {
+  const fields = objectAt(value, 'match settings');
+  checkKeys(fields, { preset: true, overrides: true }, 'match settings');
+  if (!Object.hasOwn(fields, 'preset') || typeof fields.preset !== 'string' || !Object.hasOwn(matchPresets, fields.preset)) {
+    throw new Error(`Unknown match preset. Choose ${Object.keys(matchPresets).join(' or ')}.`);
+  }
+  const settings: MatchSettings = { preset: fields.preset as MatchPresetId };
+  if (!Object.hasOwn(fields, 'overrides')) return settings;
+
+  const raw = objectAt(fields.overrides, 'overrides');
+  checkKeys(raw, { rules: true, troops: true, towers: true }, 'overrides');
+  const overrides: BalanceOverrides = {};
+  if (Object.hasOwn(raw, 'rules')) {
+    overrides.rules = numericOverrides(raw.rules, ruleOverrideBounds, 'overrides.rules');
+  }
+  if (Object.hasOwn(raw, 'troops')) {
+    const troops = objectAt(raw.troops, 'overrides.troops');
+    const ids = Object.keys(troops).sort(asciiCompare);
+    if (ids.length > MAX_OVERRIDE_ENTRIES) throw new Error('overrides.troops has too many entries.');
+    overrides.troops = {};
+    for (const id of ids) {
+      requireId(id, CONTENT_ID, 'a valid troop id', `overrides.troops.${id}`);
+      overrides.troops[id] = numericOverrides(troops[id], troopOverrideBounds, `overrides.troops.${id}`);
+    }
+  }
+  if (Object.hasOwn(raw, 'towers')) {
+    const towers = objectAt(raw.towers, 'overrides.towers');
+    const ids = Object.keys(towers).sort(asciiCompare);
+    if (ids.length > MAX_OVERRIDE_ENTRIES) throw new Error('overrides.towers has too many entries.');
+    overrides.towers = {};
+    for (const id of ids) {
+      const where = `overrides.towers.${id}`;
+      requireId(id, CONTENT_ID, 'a valid tower id', where);
+      const entry = objectAt(towers[id], where);
+      checkKeys(entry, allTowerOverrideFields, where);
+      const hasShooter = shooterOnlyFields.some((k) => Object.hasOwn(entry, k));
+      const hasSpawner = spawnerOnlyFields.some((k) => Object.hasOwn(entry, k));
+      if (hasShooter && hasSpawner) {
+        throw new Error(`${where}: cannot mix shooter and spawner override fields.`);
+      }
+      overrides.towers[id] = hasSpawner
+        ? numericOverrides(entry, spawnerOverrideBounds, where)
+        : numericOverrides(entry, shooterOverrideBounds, where);
+    }
+  }
+  settings.overrides = overrides;
+  return settings;
 }

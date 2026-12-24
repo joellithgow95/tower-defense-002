@@ -5,9 +5,10 @@ import type { Config, GameEvent, Player, State } from '../core/types';
 
 /** A player this screen controls, and where its wisp is pointing (null while walking or idle). */
 export type LocalSpirit = { player: Player; wisp: { x: number; y: number } | null };
-import { PLAYER_COLORS, defaultModelTheme, castleModel, rockModel, shallowFoundationModel, sluiceLeaf, sluiceWheel, spiritModel, terrainModel, towerModel, troopModel } from './models';
+import { PLAYER_COLORS, type ModelTheme, defaultModelTheme, castleModel, rockModel, shallowFoundationModel, sluiceLeaf, sluiceWheel, spiritModel, terrainModel, towerModel, troopModel } from './models';
 
-export function createView(canvas: HTMLCanvasElement, theme = defaultModelTheme) {
+export function createView(canvas: HTMLCanvasElement, initialTheme: ModelTheme = defaultModelTheme) {
+  let theme: ModelTheme = initialTheme;
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: false });
   renderer.shadowMap.enabled = true;
   const scene = new THREE.Scene();
@@ -80,7 +81,8 @@ export function createView(canvas: HTMLCanvasElement, theme = defaultModelTheme)
     }
   }
 
-  function reset(state: State, cfg: Config) {
+  function reset(state: State, cfg: Config, nextTheme?: ModelTheme) {
+    if (nextTheme) theme = nextTheme;
     scene.remove(board);
     board = new THREE.Group();
     scene.add(board);

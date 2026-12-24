@@ -5,8 +5,20 @@
  */
 import { createBot } from '../core/bot';
 import { content, isMode, modes } from '../core/config';
-import { type Choice, configFor, contentProblems, defaultChoice, mapFor, supports } from '../core/maps';
+import { type Choice, contentProblems, defaultChoice, mapFor } from '../core/maps';
 import { Match, fingerprint } from '../core/match';
+import {
+  configForScenario,
+  defaultScenarioId,
+  isScenario,
+  scenarioChoices,
+  scenarioContent,
+  scenarioDefaultChoice,
+  scenarioIds,
+  scenarioMetaFor,
+  scenarioSupports,
+  scenarioTheme,
+} from '../core/scenarios';
 import { CELL, TICKS_PER_SECOND, alive, checkBuild, defaultSpirits, enemies, inReach, players, withSpirits, withinReach } from '../core/sim';
 import spiritContent from '../../content/spirits.json';
 import type { Action, Config, GameEvent, Player, Refusal, SpiritDef, SpiritMode, State } from '../core/types';
@@ -19,7 +31,7 @@ import { createLocalControllers } from './local-controllers';
 import { createLobbySettings } from './lobby-settings';
 import { createMapPicker } from './map-picker';
 import { createMenu, readInvite, type MenuScreen } from './menu';
-import { PLAYER_COLORS, modelThemeFor } from './models';
+import { PLAYER_COLORS, type ModelTheme, modelThemeFor } from './models';
 import { ROOM_CODE, connect, newRoomCode } from './online';
 import { type LocalSpirit, createView } from './view';
 
@@ -33,7 +45,11 @@ const canvas = $('board') as HTMLCanvasElement;
   }
 }
 
-const view = createView(canvas, modelThemeFor(new URLSearchParams(location.search).get('theme')));
+const urlTheme = new URLSearchParams(location.search).get('theme');
+const themeFor = (scenarioId: string): ModelTheme =>
+  modelThemeFor(urlTheme, isScenario(scenarioId) ? scenarioTheme(scenarioId) : undefined);
+
+const view = createView(canvas, themeFor(defaultScenarioId));
 const gamepad = createSingleGamepadInput();
 const controllers = createLocalControllers();
 const settings = createControllerSettings($('controller-settings') as HTMLDialogElement, suspendControllers);
@@ -71,9 +87,12 @@ const roomCode = roomParam && ROOM_CODE.test(roomParam) ? roomParam : null;
 
 /** Which player you are: always 0 offline; online, your seat, or -1 while watching. */
 let me: Player = 0;
+let soloScenario: string = defaultScenarioId;
+let localScenario: string = defaultScenarioId;
+let activeScenario: string = defaultScenarioId;
 let soloChoice = defaultChoice;
 let localChoice: Choice = { map: mapFor('fourWay'), mode: 'fourWay' };
-let choice: Choice = defaultChoice, config: Config = configFor(choice);
+let choice: Choice = defaultChoice, config: Config = configForScenario(defaultScenarioId, choice);
 let match: Match = new Match(config);
 let bots: ((s: State, cfg: Config) => Action[])[] = [], paused = false, queued: Action[] = [];
 let target: Player = -1;
@@ -195,7 +214,7 @@ function buildBadges() {
 }
 
 /** Show a match (or, in an online lobby, the board you are about to play on). */
-function show(next: Match, nextConfig: Config) {
+function show(next: Match, nextConfig: Config, nextTheme: ModelTheme = themeFor(nextConfig.scenario?.id ?? defaultScenarioId)) {
   match = next;
   config = nextConfig;
   target = -1;
@@ -219,10 +238,11 @@ function show(next: Match, nextConfig: Config) {
   mouseHeld = { ...STILL };
   sentHeld = { ...STILL };
   holdingWheel = padHolding = wheelHinted = false;
+  buildCards();
   showKit();
   cursor = { x: home % width, y: Math.floor(home / width) };
   if (controllerActive) hover = cursor;
-  view.reset(match.state, config);
+  view.reset(match.state, config, nextTheme);
   buildBadges();
 }
 
@@ -235,22 +255,31 @@ function restart(next: Choice = choice) {
   choice = next;
   const seed = Date.now();
   const nextConfig = spiritConfig(choice);
-  show(new Match(nextConfig), nextConfig);
+  show(new Match(nextConfig), nextConfig, themeFor(activeScenario));
   bots = players(match.state).map((p) => createBot(p, seed + p));
   queued = [];
   owed = 0;
   paused = false;
   if (local) { say(''); return; }
   const aim = foes(match.state).length > 1 ? ' Click an enemy castle (or press T) to pick who to attack.' : '';
-  say(`You are the ${spiritList[mySpirit].label}. Walk with WASD, the arrows or by holding the mouse button. Build next to you, or press Q to fly as a wisp and build anywhere on your land (blue). Space launches your troops.${aim}`, 10);
+  say(`You are the ${spiritLabel(0)}. Walk with WASD, the arrows or by holding the mouse button. Build next to you, or press Q to fly as a wisp and build anywhere on your land (blue). Space launches your troops.${aim}`, 10);
+}
+
+function spiritsFor(scenarioId: string): Record<string, SpiritDef> {
+  return isScenario(scenarioId) ? scenarioContent(scenarioId).spirits : spiritList;
+}
+
+function defaultSpiritsFor(spirits: Record<string, SpiritDef>, count: number): string[] {
+  const available = Object.keys(spirits);
+  return defaultSpirits(count).map((id, p) => (Object.hasOwn(spirits, id) ? id : available[p % available.length]));
 }
 
 /** A mode's config with this screen's spirit choices: yours offline, each seat's in local multiplayer. */
-function spiritConfig(next: Choice): Config {
-  const base = configFor(next);
-  const spirits = defaultSpirits(base.teams.length);
-  if (local) localSpirits.forEach((id, p) => { if (p < spirits.length) spirits[p] = id; });
-  else spirits[0] = mySpirit;
+function spiritConfig(next: Choice, scenarioId: string = activeScenario): Config {
+  const base = configForScenario(scenarioId, next);
+  const spirits = defaultSpiritsFor(base.content.spirits, base.teams.length);
+  if (local) localSpirits.forEach((id, p) => { if (p < spirits.length && Object.hasOwn(base.content.spirits, id)) spirits[p] = id; });
+  else if (Object.hasOwn(base.content.spirits, mySpirit)) spirits[0] = mySpirit;
   return withSpirits(base, spirits);
 }
 
@@ -284,23 +313,43 @@ function act(action: Action) {
   else queued.push(action);
 }
 
-const cards = Object.entries(content.towers).map(([id, def], i) => {
-  const button = document.createElement('button');
-  const key = Object.assign(document.createElement('kbd'), { textContent: String(i + 1) });
-  const cost = Object.assign(document.createElement('small'), { textContent: `${def.cost} gold` });
-  button.append(def.label, ' ', key, document.createElement('br'), cost);
-  button.onclick = () => (selected = id);
-  $('cards').append(button);
-  return { id, button, key, cost };
-});
+type Card = { id: string; button: HTMLButtonElement; key: HTMLElement; cost: HTMLElement };
+let cards: Card[] = [];
 
-const setupPicker = createMapPicker($('map') as HTMLSelectElement, $('mode') as HTMLSelectElement, preview);
+function buildCards() {
+  const nav = $('cards');
+  nav.replaceChildren();
+  cards = Object.entries(config.content.towers).map(([id, def], i) => {
+    const button = document.createElement('button');
+    const key = Object.assign(document.createElement('kbd'), { textContent: String(i + 1) });
+    const cost = Object.assign(document.createElement('small'), { textContent: `${def.cost} gold` });
+    button.append(def.label, ' ', key, document.createElement('br'), cost);
+    button.onclick = () => (selected = id);
+    nav.append(button);
+    return { id, button, key, cost };
+  });
+}
+
+function populateScenarios(select: HTMLSelectElement) {
+  select.replaceChildren(
+    ...scenarioIds.map((id) => {
+      const meta = scenarioMetaFor(id);
+      return Object.assign(new Option(meta.name, id), { title: meta.description });
+    }),
+  );
+}
+
+const setupScenarioSelect = $('scenario') as HTMLSelectElement;
+populateScenarios(setupScenarioSelect);
+const setupPicker = createMapPicker($('map') as HTMLSelectElement, $('mode') as HTMLSelectElement, preview, scenarioChoices(defaultScenarioId));
 
 const spiritSelect = $('spirit') as HTMLSelectElement;
-const spiritOptions = (select: HTMLSelectElement) => {
-  for (const [id, sp] of Object.entries(spiritList)) select.append(Object.assign(new Option(sp.label, id), { title: `${sp.about} ${sp.passive}` }));
+const spiritOptions = (select: HTMLSelectElement, spirits: Record<string, SpiritDef>) => {
+  select.replaceChildren(
+    ...Object.entries(spirits).map(([id, sp]) => Object.assign(new Option(sp.label, id), { title: `${sp.about} ${sp.passive}` })),
+  );
 };
-spiritOptions(spiritSelect);
+spiritOptions(spiritSelect, spiritList);
 try { const saved = localStorage.getItem('spirit'); if (saved && Object.hasOwn(spiritList, saved)) mySpirit = saved; } catch { /* use the default */ }
 spiritSelect.value = mySpirit;
 spiritSelect.onchange = () => {
@@ -309,12 +358,31 @@ spiritSelect.onchange = () => {
   preview(choice);
 };
 
-function seatSpirit(id: string, label: string, spirit: string, onPick: (id: string) => void) {
+function syncSetupScenario(nextScenario: string) {
+  activeScenario = isScenario(nextScenario) ? nextScenario : defaultScenarioId;
+  setupScenarioSelect.value = activeScenario;
+  setupPicker.setChoices(scenarioChoices(activeScenario));
+  const spirits = spiritsFor(activeScenario);
+  spiritOptions(spiritSelect, spirits);
+  if (!Object.hasOwn(spirits, mySpirit)) mySpirit = Object.keys(spirits)[0];
+  spiritSelect.value = mySpirit;
+}
+
+setupScenarioSelect.onchange = () => {
+  syncSetupScenario(setupScenarioSelect.value);
+  const available = scenarioChoices(activeScenario);
+  const nextChoice = scenarioSupports(activeScenario, choice.map, choice.mode)
+    ? choice
+    : (local ? available.find((c) => modes[c.mode].teams.length > 2) : undefined) ?? scenarioDefaultChoice(activeScenario);
+  preview(nextChoice);
+};
+
+function seatSpirit(id: string, label: string, spirit: string, spirits: Record<string, SpiritDef>, onPick: (id: string) => void) {
   const select = document.createElement('select');
   select.id = id;
   select.ariaLabel = label;
-  spiritOptions(select);
-  select.value = spirit;
+  spiritOptions(select, spirits);
+  select.value = Object.hasOwn(spirits, spirit) ? spirit : Object.keys(spirits)[0];
   select.onchange = () => onPick(select.value);
   return select;
 }
@@ -338,17 +406,18 @@ function drawSetup() {
     const controller = controllers.seat(p);
     return controller === null ? 'Bot' : controller === -1 ? 'Controller disconnected' : `Controller ${controller + 1}`;
   });
-  const summary = JSON.stringify([choice, occupants, localSpirits, local]);
+  const summary = JSON.stringify([activeScenario, choice, occupants, localSpirits, local]);
   if (setupSummary === summary) return;
   setupSummary = summary;
   const list = $('setup-seats');
   const focused = list.contains(document.activeElement) ? document.activeElement?.id : null;
+  const activeSpirits = spiritsFor(activeScenario);
   list.replaceChildren();
   occupants.forEach((occupant, p) => {
     const row = seatRow(list, p, config.teams[p], occupant);
     const controller = controllers.seat(p);
     if (local && controller !== null && controller >= 0) {
-      row.append(seatSpirit(`local-spirit-${p}`, `Controller ${controller + 1} spirit`, localSpirits[p], (id) => {
+      row.append(seatSpirit(`local-spirit-${p}`, `Controller ${controller + 1} spirit`, localSpirits[p], activeSpirits, (id) => {
         localSpirits[p] = id;
         preview(choice);
       }));
@@ -367,18 +436,22 @@ function preview(next: Choice) {
   const count = modes[next.mode].teams.length;
   if (local) {
     controllers.resize(count);
-    localSpirits = defaultSpirits(count).map((id, p) => localSpirits[p] ?? id);
+    const activeSpirits = spiritsFor(activeScenario);
+    const fallback = defaultSpiritsFor(activeSpirits, count);
+    localSpirits = fallback.map((id, p) => (localSpirits[p] && Object.hasOwn(activeSpirits, localSpirits[p]) ? localSpirits[p] : id));
   }
   const nextConfig = spiritConfig(next);
-  show(new Match(nextConfig), nextConfig);
+  show(new Match(nextConfig), nextConfig, themeFor(activeScenario));
   drawSetup();
 }
 
-function configure(isLocal: boolean, next: Choice) {
+function configure(isLocal: boolean, nextScenario: string, next: Choice) {
   setLocal(isLocal);
+  syncSetupScenario(nextScenario);
+  const valid = scenarioSupports(activeScenario, next.map, next.mode) ? next : scenarioDefaultChoice(activeScenario);
   $('solo-spirit').hidden = local;
   $('setup-title').textContent = local ? 'Local Multiplayer' : 'Custom Solo';
-  preview(next);
+  preview(valid);
   showScreen('setup', local ? 'map' : 'setup-start');
 }
 
@@ -395,7 +468,10 @@ function setLocal(active: boolean) {
 
 function startMatch(next: Choice = choice) {
   if (inLocalSetup() && (!controllers.humans() || controllers.disconnected())) return;
-  if (local) localChoice = next;
+  if (local) {
+    localScenario = activeScenario;
+    localChoice = next;
+  }
   showScreen(null);
   restart(next);
 }
@@ -408,9 +484,10 @@ function goHome(focusId = 'quick-play') {
     return;
   }
   setLocal(false);
+  activeScenario = defaultScenarioId;
   choice = defaultChoice;
-  const nextConfig = spiritConfig(choice);
-  show(new Match(nextConfig), nextConfig);
+  const nextConfig = spiritConfig(choice, defaultScenarioId);
+  show(new Match(nextConfig), nextConfig, themeFor(defaultScenarioId));
   showScreen('home', focusId);
 }
 
@@ -420,13 +497,19 @@ function openRoom(code: string) {
   location.assign(url);
 }
 
-$('quick-play').onclick = () => startMatch(defaultChoice);
-$('custom').onclick = () => configure(false, soloChoice);
-$('local').onclick = () => configure(true, localChoice);
+$('quick-play').onclick = () => {
+  setLocal(false);
+  activeScenario = defaultScenarioId;
+  startMatch(defaultChoice);
+};
+$('custom').onclick = () => configure(false, soloScenario, soloChoice);
+$('local').onclick = () => configure(true, localScenario, localChoice);
 $('setup-start').onclick = () => {
   if (!local) {
+    soloScenario = activeScenario;
     soloChoice = choice;
     try {
+      localStorage.setItem('scenario', activeScenario);
       localStorage.setItem('map', choice.map);
       localStorage.setItem('mode', choice.mode);
     } catch { /* use the session preference */ }
@@ -474,7 +557,7 @@ function resume() {
 }
 $('resume').onclick = resume;
 $('again').onclick = () => startMatch();
-$('change-setup').onclick = () => configure(local, choice);
+$('change-setup').onclick = () => configure(local, activeScenario, choice);
 $('return-room').onclick = () => restart();
 $('match-home').onclick = () => goHome();
 
@@ -881,7 +964,7 @@ function readLocalControllers(now: number) {
     }
     const turn = Number(pressed(bindings.next)) - Number(pressed(bindings.previous));
     if (joining && turn) {
-      const ids = Object.keys(spiritList);
+      const ids = Object.keys(spiritsFor(activeScenario));
       localSpirits[player] = ids[(ids.indexOf(localSpirits[player]) + turn + ids.length) % ids.length];
       preview(choice);
       continue;
@@ -950,9 +1033,21 @@ document.addEventListener('visibilitychange', suspendControllers);
 
 // ---------- Online: the lobby and the connection ----------
 
+const roomScenarioSelect = $('room-scenario') as HTMLSelectElement;
+populateScenarios(roomScenarioSelect);
+roomScenarioSelect.onchange = () => {
+  if (!room?.host) return;
+  const nextScenario = roomScenarioSelect.value;
+  if (!isScenario(nextScenario)) return;
+  const nextChoice = scenarioSupports(nextScenario, room.map, room.mode)
+    ? { map: room.map, mode: room.mode }
+    : scenarioDefaultChoice(nextScenario);
+  net?.send({ t: 'setup', scenario: nextScenario, ...nextChoice });
+};
+
 const roomPicker = createMapPicker($('room-map') as HTMLSelectElement, $('room-mode') as HTMLSelectElement, (setup) => {
-  net?.send({ t: 'setup', ...setup });
-});
+  net?.send({ t: 'setup', scenario: room?.scenario ?? defaultScenarioId, ...setup });
+}, scenarioChoices(defaultScenarioId));
 
 const lobbySettings = createLobbySettings((settings) => net?.send({ t: 'settings', settings }));
 
@@ -969,8 +1064,14 @@ function drawLobby() {
   const firstUpdate = $('room-controls').hidden;
   $('room-controls').hidden = false;
   $('room-controls').inert = false;
+  if (roomScenarioSelect.dataset.scenario !== room.scenario) {
+    roomScenarioSelect.dataset.scenario = room.scenario;
+    if (isScenario(room.scenario)) roomPicker.setChoices(scenarioChoices(room.scenario));
+  }
+  roomScenarioSelect.value = room.scenario;
+  roomScenarioSelect.disabled = !room.host;
   roomPicker.show(room);
-  lobbySettings.show(room.settings, room.host);
+  lobbySettings.show(room.settings, room.host, room.scenario);
   ($('room-map') as HTMLSelectElement).disabled = !room.host;
   ($('room-mode') as HTMLSelectElement).disabled = !room.host;
   $('start').hidden = !room.host;
@@ -978,14 +1079,15 @@ function drawLobby() {
   $('lobby-note').textContent = [seatNotice, room.host ? '' : 'Waiting for the host to start.', bots].filter(Boolean).join(' ');
   const list = $('seats');
   const focused = list.contains(document.activeElement) ? document.activeElement?.id : null;
+  const roomSpirits = spiritsFor(room.scenario);
   list.replaceChildren();
   room.seats.forEach((seat, p) => {
     const occupant = seat.name ? `${seat.name}${p === room!.you ? ' (you)' : ''}${seat.online ? '' : ' · away'}` : 'Bot';
     const row = seatRow(list, p, modes[room!.mode].teams[p], occupant);
     if (p === room!.you) {
-      row.append(seatSpirit('room-spirit', 'Your spirit', seat.spirit, (spirit) => net!.send({ t: 'spirit', spirit })));
+      row.append(seatSpirit('room-spirit', 'Your spirit', seat.spirit, roomSpirits, (spirit) => net!.send({ t: 'spirit', spirit })));
       row.append(seatButton(p, 'Watch', null));
-    } else if (seat.name) row.append(` · ${spiritList[seat.spirit]?.label ?? seat.spirit}`);
+    } else if (seat.name) row.append(` · ${roomSpirits[seat.spirit]?.label ?? seat.spirit}`);
     if (!seat.name) row.append(seatButton(p, 'Sit here', p));
   });
   if (focused) (document.getElementById(focused) ?? $('copy-link')).focus();
@@ -1005,7 +1107,7 @@ function seatButton(p: Player, text: string, seat: number | null) {
 function onServer(m: ServerMessage) {
   if (m.t === 'room') {
     const spirits = m.seats.map((seat) => seat.spirit);
-    const lobbyChanged = !room || room.map !== m.map || room.mode !== m.mode || room.phase !== m.phase || JSON.stringify(room.settings) !== JSON.stringify(m.settings) || room.seats.some((seat, p) => seat.spirit !== spirits[p]);
+    const lobbyChanged = !room || room.scenario !== m.scenario || room.map !== m.map || room.mode !== m.mode || room.phase !== m.phase || JSON.stringify(room.settings) !== JSON.stringify(m.settings) || room.seats.some((seat, p) => seat.spirit !== spirits[p]);
     if (room && room.mode !== m.mode && room.you !== null && m.you === null) {
       seatNotice = 'The host changed the format. Choose an open seat to play.';
     } else if (m.you !== null) {
@@ -1016,27 +1118,40 @@ function onServer(m: ServerMessage) {
     me = m.you ?? -1;
     if (m.phase === 'lobby' && lobbyChanged) {
       lock = null;
-      if (supports(m.map, m.mode)) {
-        const preview = withSpirits(configFor(m, m.settings), spirits);
-        show(new Match(preview), preview);
+      if (scenarioSupports(m.scenario, m.map, m.mode)) {
+        let base: Config;
+        try { base = configForScenario(m.scenario, m, m.settings); }
+        catch { base = configForScenario(m.scenario, m); }
+        const available = Object.keys(base.content.spirits);
+        const validSpirits = spirits.map((id, p) => (Object.hasOwn(base.content.spirits, id) ? id : available[p % available.length]));
+        const previewCfg = withSpirits(base, validSpirits);
+        show(new Match(previewCfg), previewCfg, themeFor(m.scenario));
       }
     }
     else if (m.phase === 'playing' && lock && previousSeat !== me) {
       // A reconnect gets the match before its seat. Refresh the local kit, aim and cursor for the confirmed seat.
-      show(lock.match, lock.config);
+      show(lock.match, lock.config, themeFor(m.scenario));
     } else buildBadges();
     drawLobby();
   } else if (m.t === 'start') {
-    if (!supports(m.map, m.mode)) {
-      updateRoomStatus(`This map is unavailable in this build (${m.map}). Refresh the page to update.`);
+    if (!scenarioSupports(m.scenario, m.map, m.mode)) {
+      updateRoomStatus(`This scenario or map is unavailable in this build (${m.scenario} / ${m.map}). Refresh the page to update.`);
       $('room-controls').hidden = true;
       showScreen('lobby', 'leave-room');
       return;
     }
+    let started: Config;
+    try {
+      started = configForScenario(m.scenario, m, m.settings);
+    } catch (error) {
+      updateRoomStatus(error instanceof Error ? error.message : 'Match settings are not valid for this scenario.');
+      showScreen('lobby', 'leave-room');
+      return;
+    }
     const reconnecting = !!lock;
-    lock = new Lockstep(m, configFor(m, m.settings));
+    lock = new Lockstep(m, started);
     owed = 0;
-    show(lock.match, lock.config);
+    show(lock.match, lock.config, themeFor(m.scenario));
     if (!reconnecting || screen !== 'match-menu') showScreen(null);
     say(me >= 0 ? 'Go! Space launches your troops; click an enemy castle (or press T) to aim.' : 'You are watching this match.', 6);
   } else if (m.t === 'turn') {
@@ -1092,9 +1207,12 @@ if (roomCode) {
   show(match, config);
 } else {
   try {
+    const savedScenario = localStorage.getItem('scenario');
+    if (savedScenario && isScenario(savedScenario)) soloScenario = savedScenario;
     const map = localStorage.getItem('map'), mode = localStorage.getItem('mode');
-    if (map && mode && supports(map, mode)) soloChoice = { map, mode };
-    else if (isMode(mode)) soloChoice = { map: mapFor(mode), mode };
+    if (map && mode && scenarioSupports(soloScenario, map, mode)) soloChoice = { map, mode };
+    else if (soloScenario === defaultScenarioId && isMode(mode)) soloChoice = { map: mapFor(mode), mode };
+    else soloChoice = scenarioDefaultChoice(soloScenario);
   } catch { /* use the default */ }
   goHome();
   if (roomParam !== null) {

@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest';
 import { defaultMatchSettings } from '../src/core/config';
 import { fingerprint, runReplay } from '../src/core/match';
 import { configFor } from '../src/core/maps';
+import { SCENARIO_VERSION, defaultScenarioId } from '../src/core/scenario';
+import { configForScenario } from '../src/core/scenarios';
 import type { MatchSettings } from '../src/core/types';
 import { Lockstep } from '../src/net/lockstep';
 import type { ClientMessage, ServerMessage } from '../src/net/protocol';
@@ -13,6 +15,7 @@ class FakeBrowser {
   inbox: ServerMessage[] = [];
   game: Lockstep | null = null;
   seat: number | null = null;
+  scenario: string | null = null;
   settings: MatchSettings | null = null;
   desync = false;
   constructor(readonly id: string, readonly room: RoomCore) {}
@@ -23,10 +26,11 @@ class FakeBrowser {
     for (const m of this.inbox.splice(0)) {
       if (m.t === 'room') {
         this.seat = m.you;
+        this.scenario = m.scenario;
         this.settings = m.settings;
         if (m.phase === 'lobby') this.game = null;
       }
-      if (m.t === 'start') this.game = new Lockstep(m, configFor(m, m.settings));
+      if (m.t === 'start') this.game = new Lockstep(m, configForScenario(m.scenario, m, m.settings));
       if (m.t === 'turn') this.game?.receive(m);
       if (m.t === 'desync') this.desync = true;
     }
@@ -335,5 +339,121 @@ describe('online play', () => {
     expect(fingerprint(a.state)).toBe(fingerprint(b.state));
     // A bug report from either browser says which map it was.
     expect(a.game!.match.replay().config.map.id).toBe('four-crossroads');
+  });
+
+  it('switches scenarios for host only, rejects malformed scenario ids, and resets stale overrides on switch', () => {
+    const room = new RoomCore(seeded(14));
+    const [a, b] = [new FakeBrowser('a', room), new FakeBrowser('b', room)];
+    a.connect(); b.connect();
+    a.catchUp(); b.catchUp();
+    expect([a.scenario, b.scenario]).toEqual([defaultScenarioId, defaultScenarioId]);
+
+    // Set non-default overrides on the default scenario.
+    const defaultOverride: MatchSettings = { preset: 'quick-start', overrides: { rules: { startingGold: 150 } } };
+    a.send({ t: 'settings', settings: defaultOverride });
+    a.catchUp(); b.catchUp();
+    expect([a.settings, b.settings]).toEqual([defaultOverride, defaultOverride]);
+
+    // Guest scenario changes and malformed scenario IDs are ignored without touching settings or map.
+    b.send({ t: 'setup', scenario: 'stronghold-trial', map: 'rocky-pass', mode: 'duel' });
+    a.send({ t: 'setup', scenario: 'Not A Scenario!', map: 'rocky-pass', mode: 'duel' });
+    a.send({ t: 'setup', scenario: 'a'.repeat(41), map: 'rocky-pass', mode: 'duel' });
+    a.send({ t: 'setup', scenario: '', map: 'rocky-pass', mode: 'duel' });
+    a.catchUp(); b.catchUp();
+    expect([a.scenario, b.scenario]).toEqual([defaultScenarioId, defaultScenarioId]);
+    expect([a.settings, b.settings]).toEqual([defaultOverride, defaultOverride]);
+
+    // Host switches to stronghold-trial: scenario updates and stale default overrides reset cleanly.
+    a.send({ t: 'setup', scenario: 'stronghold-trial', map: 'rocky-pass', mode: 'duel' });
+    a.catchUp(); b.catchUp();
+    expect([a.scenario, b.scenario]).toEqual(['stronghold-trial', 'stronghold-trial']);
+    expect([a.settings, b.settings]).toEqual([defaultMatchSettings, defaultMatchSettings]);
+
+    // Scenario-specific tower override is accepted on stronghold-trial, while mixed shooter/spawner fields are rejected.
+    const scenarioOverride: MatchSettings = {
+      preset: 'default',
+      overrides: { towers: { stronghold_watchtower: { cost: 30, damage: 5 } } },
+    };
+    a.send({ t: 'settings', settings: scenarioOverride });
+    a.send({ t: 'settings', settings: { preset: 'default', overrides: { towers: { stronghold_watchtower: { damage: 5, spawnTicks: 60 } } } } });
+    a.catchUp(); b.catchUp();
+    expect([a.settings, b.settings]).toEqual([scenarioOverride, scenarioOverride]);
+
+    // Switching back to default resets scenario-specific overrides so they do not leak into default.
+    a.send({ t: 'setup', scenario: defaultScenarioId, map: 'rocky-pass', mode: 'duel' });
+    a.catchUp(); b.catchUp();
+    expect([a.scenario, b.scenario]).toEqual([defaultScenarioId, defaultScenarioId]);
+    expect([a.settings, b.settings]).toEqual([defaultMatchSettings, defaultMatchSettings]);
+  });
+
+  it('synchronizes stronghold-trial with lobby overrides across start, reconnect, spectator join and replay', () => {
+    const room = new RoomCore(seeded(15));
+    const [a, b, c] = ['a', 'b', 'c'].map((id) => new FakeBrowser(id, room));
+    const settings: MatchSettings = {
+      preset: 'quick-start',
+      overrides: {
+        rules: { startingGold: 140, baseHealth: 30 },
+        towers: { stronghold_watchtower: { cost: 30, damage: 5 } },
+      },
+    };
+    a.connect(); b.connect();
+    a.send({ t: 'setup', scenario: 'stronghold-trial', map: 'rocky-pass', mode: 'duel' });
+    a.send({ t: 'settings', settings });
+    a.send({ t: 'start' });
+    a.catchUp(); b.catchUp();
+
+    // Build the scenario-defined Watchtower and launch troops while b reconnects and c joins to watch.
+    a.send({ t: 'action', action: { type: 'spirit-mode', player: 0, mode: 'cursor' } });
+    a.send({ t: 'action', action: { type: 'build', player: 0, tower: 'stronghold_watchtower', x: 1, y: 4 } });
+    b.send({ t: 'action', action: { type: 'spirit-mode', player: 1, mode: 'cursor' } });
+    b.send({ t: 'action', action: { type: 'build', player: 1, tower: 'stronghold_watchtower', x: 20, y: 4 } });
+    for (let turn = 0; turn < 240; turn++) {
+      if (turn % 40 === 10) a.send({ t: 'action', action: { type: 'launch', player: 0, target: 1 } });
+      if (turn === 60) { room.leave('b'); b.inbox = []; b.game = null; }
+      if (turn === 80) b.connect();
+      if (turn === 100) c.connect();
+      room.turn();
+      a.catchUp(); b.catchUp(); c.catchUp();
+    }
+
+    expect(b.seat).toBe(1);
+    expect(c.seat).toBeNull();
+    expect(a.state.towers.some((t) => t.id === 'stronghold_watchtower')).toBe(true);
+    for (const browser of [a, b, c]) {
+      expect(browser.scenario).toBe('stronghold-trial');
+      expect(browser.settings).toEqual(settings);
+      expect(browser.game!.config.scenario).toEqual({ id: 'stronghold-trial', version: SCENARIO_VERSION });
+      expect(browser.game!.config.rules.startingGold).toBe(140);
+      expect(browser.game!.config.rules.baseHealth).toBe(30);
+      expect(browser.game!.config.content.towers.stronghold_watchtower).toMatchObject({ cost: 30, damage: 5, targeting: 'strongest' });
+      expect(browser.game!.config).toEqual(a.game!.config);
+      expect(fingerprint(browser.state)).toBe(fingerprint(a.state));
+      const replay = JSON.parse(JSON.stringify(browser.game!.match.replay()));
+      expect(replay.config.scenario).toEqual({ id: 'stronghold-trial', version: SCENARIO_VERSION });
+      expect(fingerprint(runReplay(replay))).toBe(fingerprint(browser.state));
+      expect(browser.desync).toBe(false);
+    }
+  });
+
+  it('rejects a Lockstep config whose scenario id or version mismatches the start message', () => {
+    const start: Extract<ServerMessage, { t: 'start' }> = {
+      t: 'start',
+      scenario: 'stronghold-trial',
+      scenarioVersion: SCENARIO_VERSION,
+      map: 'rocky-pass',
+      mode: 'duel',
+      settings: defaultMatchSettings,
+      seed: 1,
+      humans: [true, true],
+      spirits: ['wisp', 'mire'],
+      actions: [],
+      upTo: 0,
+    };
+    const wrongScenario = configForScenario(defaultScenarioId, { map: 'rocky-pass', mode: 'duel' });
+    expect(() => new Lockstep(start, wrongScenario)).toThrow(/stronghold-trial/);
+
+    const wrongVersion = configForScenario('stronghold-trial', { map: 'rocky-pass', mode: 'duel' });
+    wrongVersion.scenario = { id: 'stronghold-trial', version: SCENARIO_VERSION + 1 };
+    expect(() => new Lockstep(start, wrongVersion)).toThrow(/v1/);
   });
 });
