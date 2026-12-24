@@ -8,7 +8,7 @@ import troops from '../../content/troops.json';
 import spirits from '../../content/spirits.json';
 import terrain from '../../content/terrain.json';
 import machines from '../../content/machines.json';
-import type { Config, Content, MachineDef, MapDef, Rules, SpiritDef, TerrainDef, TowerDef } from './types';
+import type { BalanceOverrides, Config, Content, MachineDef, MapDef, MatchPresetId, MatchSettings, Rules, SpiritDef, TerrainDef, TowerDef, TowerOverrides, TroopOverrides } from './types';
 
 export const content: Content = { troops, towers: towers as Record<string, TowerDef>, spirits: spirits as Record<string, SpiritDef>, terrain: terrain as Record<string, TerrainDef>, machines: machines as Record<string, MachineDef> };
 export const gameRules: Rules = rules;
@@ -35,7 +35,110 @@ export const defaultChoice: Choice = { map: 'rocky-pass', mode: 'duel' };
 /** Map ids are file names: lowercase letters, numbers and dashes. */
 export const MAP_ID = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 
-/** The config for one match: this map, played as this mode. */
-export function matchConfig(map: MapDef, mode: Mode): Config {
-  return { map, rules: gameRules, content, teams: [...modes[mode].teams] };
+/** Named starting points for balance experiments. The default uses content as written. */
+export const matchPresets = {
+  default: { label: 'Default', overrides: {} },
+  'quick-start': { label: 'Quick start', overrides: { rules: { startingGold: 120, goldPerIncome: 4 } } },
+} satisfies Record<MatchPresetId, { label: string; overrides: BalanceOverrides }>;
+export const defaultMatchSettings: MatchSettings = { preset: 'default' };
+
+/** Inclusive whole-number limits for experimental overrides, also used by the lobby. */
+type Bounds<T> = { [K in keyof T]-?: readonly [number, number] };
+export const ruleOverrideBounds = {
+  startingGold: [1, 10_000], goldPerIncome: [1, 1_000], incomeTicks: [1, 36_000],
+  baseHealth: [1, 10_000], refundPercent: [1, 100], demolishTicks: [1, 36_000],
+  buildRadius: [1, 50], castleNoBuildRadius: [0, 50], launchGapTicks: [1, 36_000],
+} satisfies Bounds<Rules>;
+export const troopOverrideBounds = {
+  health: [1, 10_000], speed: [10, 10_000], damage: [1, 10_000], bounty: [1, 10_000],
+} satisfies Bounds<TroopOverrides>;
+export const shooterOverrideBounds = {
+  cost: [1, 10_000], range: [1, 50_000], fireTicks: [1, 36_000], damage: [1, 10_000],
+} satisfies Bounds<Pick<TowerOverrides, 'cost' | 'range' | 'fireTicks' | 'damage'>>;
+export const spawnerOverrideBounds = {
+  cost: [1, 10_000], spawnTicks: [1, 36_000], garrison: [1, 50],
+} satisfies Bounds<Pick<TowerOverrides, 'cost' | 'spawnTicks' | 'garrison'>>;
+
+/** JSON object with only its own keys; arrays and unknown fields are errors. */
+function objectAt(value: unknown, where: string): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value) || (Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null)) {
+    throw new Error(`${where} must be an object.`);
+  }
+  return value as Record<string, unknown>;
+}
+function checkKeys(value: Record<string, unknown>, allowed: object, where: string) {
+  for (const key of Object.keys(value)) {
+    if (!Object.hasOwn(allowed, key)) throw new Error(`${where}: unknown field or id "${key}".`);
+  }
+}
+function numericOverrides<T extends Record<string, readonly [number, number]>>(value: unknown, bounds: T, where: string): Partial<Record<keyof T, number>> {
+  const fields = objectAt(value, where);
+  checkKeys(fields, bounds, where);
+  const result: Partial<Record<keyof T, number>> = {};
+  for (const field of Object.keys(bounds) as (keyof T & string)[]) {
+    if (!Object.hasOwn(fields, field)) continue;
+    const n = fields[field];
+    const [min, max] = bounds[field];
+    if (typeof n !== 'number' || !Number.isInteger(n) || n < min || n > max) {
+      throw new Error(`${where}.${field} must be a whole number from ${min} to ${max}.`);
+    }
+    result[field] = n;
+  }
+  return result;
+}
+
+function parseBalanceOverrides(value: unknown): BalanceOverrides {
+  const fields = objectAt(value, 'overrides');
+  checkKeys(fields, { rules: true, troops: true, towers: true }, 'overrides');
+  const result: BalanceOverrides = {};
+  if (Object.hasOwn(fields, 'rules')) result.rules = numericOverrides(fields.rules, ruleOverrideBounds, 'overrides.rules');
+  if (Object.hasOwn(fields, 'troops')) {
+    const troops = objectAt(fields.troops, 'overrides.troops');
+    checkKeys(troops, content.troops, 'overrides.troops');
+    result.troops = {};
+    // Keep content order, independent of the order keys were entered in the settings.
+    for (const id of Object.keys(content.troops)) {
+      if (Object.hasOwn(troops, id)) result.troops[id] = numericOverrides(troops[id], troopOverrideBounds, `overrides.troops.${id}`);
+    }
+  }
+  if (Object.hasOwn(fields, 'towers')) {
+    const towers = objectAt(fields.towers, 'overrides.towers');
+    checkKeys(towers, content.towers, 'overrides.towers');
+    result.towers = {};
+    for (const [id, def] of Object.entries(content.towers)) {
+      if (!Object.hasOwn(towers, id)) continue;
+      const where = `overrides.towers.${id}`;
+      result.towers[id] = def.kind === 'shooter'
+        ? numericOverrides(towers[id], shooterOverrideBounds, where)
+        : numericOverrides(towers[id], spawnerOverrideBounds, where);
+    }
+  }
+  return result;
+}
+
+/** Validate settings received as JSON and copy their keys in a predictable order. */
+export function parseMatchSettings(value: unknown): MatchSettings {
+  const fields = objectAt(value, 'match settings');
+  checkKeys(fields, { preset: true, overrides: true }, 'match settings');
+  if (!Object.hasOwn(fields, 'preset') || typeof fields.preset !== 'string' || !Object.hasOwn(matchPresets, fields.preset)) {
+    throw new Error(`Unknown match preset. Choose ${Object.keys(matchPresets).join(' or ')}.`);
+  }
+  const settings: MatchSettings = { preset: fields.preset as MatchPresetId };
+  if (Object.hasOwn(fields, 'overrides')) settings.overrides = parseBalanceOverrides(fields.overrides);
+  return settings;
+}
+
+function applyOverrides(config: Config, overrides: BalanceOverrides) {
+  Object.assign(config.rules, overrides.rules);
+  for (const [id, fields] of Object.entries(overrides.troops ?? {})) Object.assign(config.content.troops[id], fields);
+  for (const [id, fields] of Object.entries(overrides.towers ?? {})) Object.assign(config.content.towers[id], fields);
+}
+
+/** Resolve a fresh Config: content defaults, then a preset, then individual overrides. */
+export function matchConfig(map: MapDef, mode: Mode, settings: MatchSettings = defaultMatchSettings): Config {
+  const selected = parseMatchSettings(settings);
+  const config = structuredClone({ map, rules: gameRules, content, teams: modes[mode].teams });
+  applyOverrides(config, parseBalanceOverrides(matchPresets[selected.preset].overrides));
+  if (selected.overrides) applyOverrides(config, selected.overrides);
+  return config;
 }

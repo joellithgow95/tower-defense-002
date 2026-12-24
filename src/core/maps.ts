@@ -9,7 +9,7 @@
  */
 import { type Choice, type Mode, defaultChoice, isMode, matchConfig, modes } from './config';
 import { castleCells } from './sim';
-import type { Config, MapDef } from './types';
+import type { Config, MapDef, MatchSettings } from './types';
 import { mapProblems, problems } from './validate';
 
 /** A map from content/maps/, with its id filled in from the file name. */
@@ -44,10 +44,10 @@ export const mapFor = (mode: Mode) => choices.find((c) => c.mode === mode)?.map 
 export const choiceLabel = ({ map, mode }: Choice) => `${maps[map]?.name ?? map} · ${modes[mode].label}`;
 
 /** The config for a match, or an Error that says what is wrong with the choice. */
-export function configFor({ map, mode }: Choice): Config {
+export function configFor({ map, mode }: Choice, settings?: MatchSettings): Config {
   if (!Object.hasOwn(maps, map)) throw new Error(`There is no map called "${map}" in content/maps/.`);
   if (!supports(map, mode)) throw new Error(`content/maps/${map}.json can't be played as "${mode}". Check its "modes" list and its castles.`);
-  return matchConfig(maps[map], mode);
+  return matchConfig(maps[map], mode, settings);
 }
 
 export const defaultConfig: Config = configFor(defaultChoice);
