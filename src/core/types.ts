@@ -18,6 +18,21 @@ export interface Rules {
   /** When you launch, one troop marches out of your castle every this many ticks. */
   launchGapTicks: number;
 }
+/** The numeric fields experiments may change; content IDs, labels and behavior are fixed. */
+export type TroopOverrides = Partial<Pick<TroopDef, 'health' | 'speed' | 'damage' | 'bounty'>>;
+export type TowerOverrides = Partial<{
+  cost: number; range: number; fireTicks: number; damage: number; spawnTicks: number; garrison: number;
+}>;
+export interface BalanceOverrides {
+  rules?: Partial<Rules>;
+  troops?: Record<string, TroopOverrides>;
+  /** Shooter and spawner fields are checked against the tower's kind. */
+  towers?: Record<string, TowerOverrides>;
+}
+export type MatchPresetId = 'default' | 'quick-start';
+/** JSON settings shared by a lobby; the resolved Config is what a replay records. */
+export interface MatchSettings { preset: MatchPresetId; overrides?: BalanceOverrides }
+
 /**
  * A spirit of the Lyth. Each player is one; the creatures and folk who answer it are its towers and troops.
  * See docs/gameplay/spirits.md.

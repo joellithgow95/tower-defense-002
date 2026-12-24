@@ -5,10 +5,13 @@
 //   npm run sim -- --mode ffa   (or just: npm run sim -- ffa)   every map that has that mode
 //   npm run sim -- --map all                               every map, every mode
 //   npm run sim -- --map drowned-woods --keeper            bots also walk to the sluice and crank it
+//   npm run sim -- --preset quick-start --overrides balance.json  experiment with balance
+import { readFileSync } from 'node:fs';
 import { createBot } from '../src/core/bot';
-import { isMode, modes } from '../src/core/config';
+import { isMode, modes, parseMatchSettings } from '../src/core/config';
 import { Match, fingerprint } from '../src/core/match';
 import { type Choice, choiceLabel, choices, configFor, defaultChoice, mapIds } from '../src/core/maps';
+import type { MatchSettings } from '../src/core/types';
 import { readArgs } from './args';
 
 const { flags, words } = readArgs(process.argv.slice(2), ['keeper']);
@@ -22,10 +25,19 @@ if (mode !== undefined && !isMode(mode)) fail(`There is no mode called "${mode}"
 const picked: Choice[] = !map && !mode ? [defaultChoice] : choices.filter((c) => (!map || map === 'all' || c.map === map) && (!mode || c.mode === mode));
 if (!picked.length) fail(`${map} can't be played as ${mode}.`);
 
+let settings: MatchSettings;
+try {
+  const overrides = flags.overrides === undefined ? {} : { overrides: JSON.parse(readFileSync(flags.overrides, 'utf8')) };
+  settings = parseMatchSettings({ preset: flags.preset ?? 'default', ...overrides });
+} catch (error) {
+  fail(error instanceof Error ? error.message : String(error));
+}
+const experimental = settings.preset !== 'default' || settings.overrides !== undefined;
+
 const started = performance.now();
 for (const choice of picked) {
-  const config = configFor(choice);
-  console.error(`${games} games of ${choiceLabel(choice)}${keeper ? ', with keepers' : ''}`);
+  const config = configFor(choice, settings);
+  console.error(`${games} games of ${choiceLabel(choice)}${keeper ? ', with keepers' : ''}${experimental ? `, preset ${settings.preset}${settings.overrides ? ' with overrides' : ''}` : ''}`);
   for (let seed = 1; seed <= games; seed++) {
     const match = new Match(config);
     const bots = config.teams.map((_, p) => createBot(p, seed + 1000 * p, { keeper }));
@@ -37,7 +49,7 @@ for (const choice of picked) {
     }
     const s = match.state;
     const machines = s.machines.length ? { machines: s.machines.map((_, i) => ({ changes: changes[i], openSeconds: Math.round(openTicks[i] / 60) })) } : {};
-    console.log(JSON.stringify({ map: choice.map, mode: choice.mode, seed, winner: s.winner, seconds: Math.round(s.tick / 60), baseHealth: s.baseHealth, ...machines, fingerprint: fingerprint(s) }));
+    console.log(JSON.stringify({ map: choice.map, mode: choice.mode, seed, ...(experimental ? { settings } : {}), winner: s.winner, seconds: Math.round(s.tick / 60), baseHealth: s.baseHealth, ...machines, fingerprint: fingerprint(s) }));
   }
 }
 console.error(`${games * picked.length} games in ${((performance.now() - started) / 1000).toFixed(1)} s`);

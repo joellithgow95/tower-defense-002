@@ -1,5 +1,6 @@
 # Gameplay design
 Existing rules remain in [design.md](../design.md).
+- [Experimental match settings](match-settings.md) — proposed
 - [Campaign mission design](campaign-missions.md) — exploratory
 - [Spirits: walk and cursor modes](spirits.md) — exploratory
 - [Maps](maps.md): how maps work, how to add one, and terrain for Drowned Woods — exploratory
