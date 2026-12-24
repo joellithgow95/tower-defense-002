@@ -1,0 +1,25 @@
+{
+  "name": "Shattered Quarry",
+  "description": "A compact 1 v 1 quarry where rock formations shift in both count and placement every match. Adapt your maze to fresh chokes on every game.",
+  "modes": ["duel"],
+  "startingTowers": [
+    { "player": 0, "id": "barracks", "x": 3, "y": 2 },
+    { "player": 1, "id": "barracks", "x": 10, "y": 6 }
+  ],
+  "randomRocks": {
+    "min": 6,
+    "max": 18,
+    "castleClearRadius": 1
+  },
+  "rows": [
+    "..............",
+    "..............",
+    "..............",
+    "..............",
+    ".1..........2.",
+    "..............",
+    "..............",
+    "..............",
+    ".............."
+  ]
+}

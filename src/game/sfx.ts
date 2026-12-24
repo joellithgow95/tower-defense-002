@@ -111,3 +111,91 @@ export function playActionTick() {
   if (!ac) return;
   tone(ac, 'sine', 170, 110, 0.06, 0.08);
 }
+
+/** Roaring AoE fire blast for Wisp's Wildfire Surge. */
+export function playWildfire() {
+  const ac = audio();
+  if (!ac) return;
+  noiseBurst(ac, 0.42, 420, 0.22);
+  tone(ac, 'sawtooth', 160, 520, 0.22, 0.16);
+  tone(ac, 'triangle', 380, 110, 0.36, 0.16, 0.06);
+}
+
+/** Deep earth-shaking slam for Mire's Mire Quake. */
+export function playQuake() {
+  const ac = audio();
+  if (!ac) return;
+  noiseBurst(ac, 0.35, 180, 0.2);
+  tone(ac, 'triangle', 140, 42, 0.4, 0.24);
+  tone(ac, 'sine', 95, 36, 0.45, 0.2, 0.04);
+}
+
+/** Crackling warning chime when a firestorm ember strikes a wooden tower. */
+export function playFireWarning() {
+  const ac = audio();
+  if (!ac) return;
+  noiseBurst(ac, 0.16, 1200, 0.12);
+  tone(ac, 'triangle', 580, 440, 0.14, 0.12);
+  tone(ac, 'triangle', 440, 620, 0.16, 0.1, 0.11);
+}
+
+/** Cool steam hiss + chime when a walking spirit extinguishes a fire. */
+export function playExtinguish() {
+  const ac = audio();
+  if (!ac) return;
+  noiseBurst(ac, 0.24, 2200, 0.14);
+  tone(ac, 'sine', 420, 660, 0.16, 0.1, 0.04);
+}
+
+/** Crisp double-chime + tap when repairing a friendly building. */
+export function playRepair() {
+  const ac = audio();
+  if (!ac) return;
+  tone(ac, 'triangle', 440, 660, 0.1, 0.12);
+  tone(ac, 'sine', 660, 880, 0.14, 0.11, 0.07);
+}
+
+/** Deep slam + triumphant chime when planting your home castle. */
+export function playBasePlaced() {
+  const ac = audio();
+  if (!ac) return;
+  noiseBurst(ac, 0.2, 260, 0.16);
+  tone(ac, 'triangle', 160, 75, 0.22, 0.2);
+  tone(ac, 'triangle', 330, 495, 0.18, 0.13, 0.06);
+  tone(ac, 'sine', 495, 660, 0.22, 0.12, 0.14);
+}
+
+/** Dramatic rushing dive whoosh + thump when dropping into first-person embodiment. */
+export function playEmbodyEnter() {
+  const ac = audio();
+  if (!ac) return;
+  noiseBurst(ac, 0.38, 700, 0.14);
+  tone(ac, 'sine', 520, 110, 0.34, 0.16);
+  tone(ac, 'triangle', 140, 65, 0.18, 0.18, 0.24);
+}
+
+/** Crisp upward spirit-ascension whoosh when launching back out to overhead view. */
+export function playEmbodyExit() {
+  const ac = audio();
+  if (!ac) return;
+  noiseBurst(ac, 0.26, 1400, 0.1);
+  tone(ac, 'sine', 180, 560, 0.28, 0.12);
+}
+
+/** Low rushing swell warning that riverbanks are about to flood. */
+export function playFloodWarn() {
+  const ac = audio();
+  if (!ac) return;
+  noiseBurst(ac, 0.36, 480, 0.13);
+  tone(ac, 'sine', 240, 340, 0.28, 0.11);
+  tone(ac, 'triangle', 170, 220, 0.32, 0.09, 0.08);
+}
+
+/** Deep rushing surge when high-tide floodwaters submerge riverbanks. */
+export function playFloodSurge() {
+  const ac = audio();
+  if (!ac) return;
+  noiseBurst(ac, 0.55, 320, 0.18);
+  tone(ac, 'sine', 150, 75, 0.42, 0.16);
+  tone(ac, 'triangle', 260, 120, 0.36, 0.1, 0.05);
+}

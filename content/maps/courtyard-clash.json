@@ -1,0 +1,20 @@
+{
+  "name": "Courtyard Clash",
+  "description": "A compact 1 v 1 arena with two stone pillars framing a tight central courtyard. Fast clashes, short walks, and immediate front-line mazing.",
+  "modes": ["duel"],
+  "startingTowers": [
+    { "player": 0, "id": "barracks", "x": 3, "y": 2 },
+    { "player": 1, "id": "barracks", "x": 10, "y": 6 }
+  ],
+  "rows": [
+    "..............",
+    "..............",
+    ".....#........",
+    ".....#........",
+    ".1..........2.",
+    "........#.....",
+    "........#.....",
+    "..............",
+    ".............."
+  ]
+}

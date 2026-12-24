@@ -7,6 +7,7 @@
 import {
   MAP_ID,
   type Mode,
+  applyMatchFeatureFlags,
   buildMatchConfig,
   checkKeys,
   content as sharedContentDefaults,
@@ -16,6 +17,7 @@ import {
   modes,
   numericOverrides,
   objectAt,
+  parseMatchSettings,
   ruleOverrideBounds,
   shooterOverrideBounds,
   spawnerOverrideBounds,
@@ -40,6 +42,7 @@ import type {
   ScenarioRef,
   ScenarioThemeOverrides,
   SpiritDef,
+  SpiritPowerDef,
   TargetingStrategy,
   TerrainDef,
   TowerDef,
@@ -99,6 +102,52 @@ export const embodimentMechanicBounds = {
   abilityCooldownTicks: [1, 36_000],
   abilityRange: [500, 10_000],
 } as const;
+export const spiritPowerBounds = {
+  radius: [500, 10_000],
+  cooldownTicks: [60, 36_000],
+  troopDamage: [0, 1_000],
+  towerDamage: [0, 1_000],
+  slowTicks: [1, 3_600],
+  slowPercent: [25, 99],
+} as const;
+
+function parseSpiritPower(value: unknown, where: string): SpiritPowerDef {
+  const fields = objectAt(value, where);
+  checkKeys(fields, {
+    kind: true,
+    label: true,
+    radius: true,
+    cooldownTicks: true,
+    troopDamage: true,
+    towerDamage: true,
+    slowTicks: true,
+    slowPercent: true,
+    ignitesWood: true,
+  }, where);
+  if (fields.kind !== 'wildfire' && fields.kind !== 'quake') {
+    throw new Error(`${where}.kind must be "wildfire" or "quake".`);
+  }
+  if (typeof fields.label !== 'string' || !fields.label.trim()) {
+    throw new Error(`${where}.label must be a non-empty string.`);
+  }
+  const out: SpiritPowerDef = {
+    kind: fields.kind,
+    label: fields.label.trim(),
+    radius: requireInt(fields.radius, spiritPowerBounds.radius, `${where}.radius`),
+    cooldownTicks: requireInt(fields.cooldownTicks, spiritPowerBounds.cooldownTicks, `${where}.cooldownTicks`),
+    troopDamage: requireInt(fields.troopDamage, spiritPowerBounds.troopDamage, `${where}.troopDamage`),
+    towerDamage: requireInt(fields.towerDamage, spiritPowerBounds.towerDamage, `${where}.towerDamage`),
+  };
+  if (Object.hasOwn(fields, 'slowTicks') || Object.hasOwn(fields, 'slowPercent')) {
+    out.slowTicks = requireInt(fields.slowTicks, spiritPowerBounds.slowTicks, `${where}.slowTicks`);
+    out.slowPercent = requireInt(fields.slowPercent, spiritPowerBounds.slowPercent, `${where}.slowPercent`);
+  }
+  if (Object.hasOwn(fields, 'ignitesWood')) {
+    if (typeof fields.ignitesWood !== 'boolean') throw new Error(`${where}.ignitesWood must be true or false.`);
+    out.ignitesWood = fields.ignitesWood;
+  }
+  return out;
+}
 
 /**
  * Typed registry of deterministic gameplay mechanics a scenario pack may opt into.
@@ -189,6 +238,7 @@ export const mechanicRegistry = {
         ability: true,
         abilityCooldownTicks: true,
         abilityRange: true,
+        powers: true,
       }, where);
       if (typeof fields.suspendedTargetable !== 'boolean') {
         throw new Error(`${where}.suspendedTargetable must be true or false.`);
@@ -217,6 +267,17 @@ export const mechanicRegistry = {
           throw new Error(`${where}.abilityRange is only allowed when ability is set.`);
         }
       }
+      if (Object.hasOwn(fields, 'powers')) {
+        const rawPowers = objectAt(fields.powers, `${where}.powers`);
+        const powers: Record<string, SpiritPowerDef> = {};
+        for (const spiritId of Object.keys(rawPowers).sort()) {
+          if (!CONTENT_ID.test(spiritId) || spiritId.length > 40) {
+            throw new Error(`${where}.powers: invalid spirit id "${spiritId}".`);
+          }
+          powers[spiritId] = parseSpiritPower(rawPowers[spiritId], `${where}.powers.${spiritId}`);
+        }
+        out.powers = powers;
+      }
       return out;
     },
   },
@@ -243,6 +304,8 @@ export type ScenarioTowerOverrides = Partial<{
   garrison: number;
   material: BuildingMaterial;
   health: number;
+  targetsTowers: boolean;
+  extendsTerritory: boolean;
 }>;
 export type ScenarioSpiritOverrides = Partial<SpiritDef>;
 export type ScenarioTerrainOverrides = Partial<Pick<TerrainDef, 'label' | 'troops' | 'speedPercent' | 'build'>>;
@@ -360,11 +423,14 @@ function canonicalTower(def: TowerDef): TowerDef {
     if (def.targeting !== undefined) out.targeting = def.targeting;
     if (def.material !== undefined) out.material = def.material;
     if (def.health !== undefined) out.health = def.health;
+    if (def.targetsTowers !== undefined) out.targetsTowers = def.targetsTowers;
+    if (def.extendsTerritory !== undefined) out.extendsTerritory = def.extendsTerritory;
     return out;
   }
   const out: TowerDef = { label: def.label, kind: 'spawner', cost: def.cost, troop: def.troop, spawnTicks: def.spawnTicks, garrison: def.garrison };
   if (def.material !== undefined) out.material = def.material;
   if (def.health !== undefined) out.health = def.health;
+  if (def.extendsTerritory !== undefined) out.extendsTerritory = def.extendsTerritory;
   return out;
 }
 
@@ -420,7 +486,7 @@ function parseTroopOverride(value: unknown, where: string): ScenarioTroopOverrid
 function parseTowerDef(value: unknown, where: string): TowerDef {
   const fields = objectAt(value, where);
   if (fields.kind === 'shooter') {
-    checkKeys(fields, { label: true, kind: true, cost: true, range: true, fireTicks: true, damage: true, targeting: true, material: true, health: true }, where);
+    checkKeys(fields, { label: true, kind: true, cost: true, range: true, fireTicks: true, damage: true, targeting: true, material: true, health: true, targetsTowers: true, extendsTerritory: true }, where);
     const out: TowerDef = {
       label: requireText(fields.label, `${where}.label`),
       kind: 'shooter',
@@ -432,10 +498,18 @@ function parseTowerDef(value: unknown, where: string): TowerDef {
     if (Object.hasOwn(fields, 'targeting')) out.targeting = parseTargeting(fields.targeting, `${where}.targeting`);
     if (Object.hasOwn(fields, 'material')) out.material = parseMaterial(fields.material, `${where}.material`);
     if (Object.hasOwn(fields, 'health')) out.health = requireInt(fields.health, towerHealthBounds, `${where}.health`);
+    if (Object.hasOwn(fields, 'targetsTowers')) {
+      if (typeof fields.targetsTowers !== 'boolean') throw new Error(`${where}.targetsTowers must be true or false.`);
+      out.targetsTowers = fields.targetsTowers;
+    }
+    if (Object.hasOwn(fields, 'extendsTerritory')) {
+      if (typeof fields.extendsTerritory !== 'boolean') throw new Error(`${where}.extendsTerritory must be true or false.`);
+      out.extendsTerritory = fields.extendsTerritory;
+    }
     return out;
   }
   if (fields.kind === 'spawner') {
-    checkKeys(fields, { label: true, kind: true, cost: true, troop: true, spawnTicks: true, garrison: true, material: true, health: true }, where);
+    checkKeys(fields, { label: true, kind: true, cost: true, troop: true, spawnTicks: true, garrison: true, material: true, health: true, extendsTerritory: true }, where);
     const out: TowerDef = {
       label: requireText(fields.label, `${where}.label`),
       kind: 'spawner',
@@ -446,6 +520,10 @@ function parseTowerDef(value: unknown, where: string): TowerDef {
     };
     if (Object.hasOwn(fields, 'material')) out.material = parseMaterial(fields.material, `${where}.material`);
     if (Object.hasOwn(fields, 'health')) out.health = requireInt(fields.health, towerHealthBounds, `${where}.health`);
+    if (Object.hasOwn(fields, 'extendsTerritory')) {
+      if (typeof fields.extendsTerritory !== 'boolean') throw new Error(`${where}.extendsTerritory must be true or false.`);
+      out.extendsTerritory = fields.extendsTerritory;
+    }
     return out;
   }
   throw new Error(`${where}.kind must be "shooter" or "spawner".`);
@@ -453,7 +531,7 @@ function parseTowerDef(value: unknown, where: string): TowerDef {
 
 function parseTowerOverride(value: unknown, where: string): ScenarioTowerOverrides {
   const fields = objectAt(value, where);
-  checkKeys(fields, { label: true, cost: true, range: true, fireTicks: true, damage: true, targeting: true, troop: true, spawnTicks: true, garrison: true, material: true, health: true }, where);
+  checkKeys(fields, { label: true, cost: true, range: true, fireTicks: true, damage: true, targeting: true, troop: true, spawnTicks: true, garrison: true, material: true, health: true, targetsTowers: true, extendsTerritory: true }, where);
   const out: ScenarioTowerOverrides = {};
   if (Object.hasOwn(fields, 'label')) out.label = requireText(fields.label, `${where}.label`);
   if (Object.hasOwn(fields, 'cost')) out.cost = requireInt(fields.cost, shooterOverrideBounds.cost, `${where}.cost`);
@@ -466,6 +544,14 @@ function parseTowerOverride(value: unknown, where: string): ScenarioTowerOverrid
   if (Object.hasOwn(fields, 'garrison')) out.garrison = requireInt(fields.garrison, spawnerOverrideBounds.garrison, `${where}.garrison`);
   if (Object.hasOwn(fields, 'material')) out.material = parseMaterial(fields.material, `${where}.material`);
   if (Object.hasOwn(fields, 'health')) out.health = requireInt(fields.health, towerHealthBounds, `${where}.health`);
+  if (Object.hasOwn(fields, 'targetsTowers')) {
+    if (typeof fields.targetsTowers !== 'boolean') throw new Error(`${where}.targetsTowers must be true or false.`);
+    out.targetsTowers = fields.targetsTowers;
+  }
+  if (Object.hasOwn(fields, 'extendsTerritory')) {
+    if (typeof fields.extendsTerritory !== 'boolean') throw new Error(`${where}.extendsTerritory must be true or false.`);
+    out.extendsTerritory = fields.extendsTerritory;
+  }
   return out;
 }
 
@@ -753,7 +839,7 @@ function mergeTower(base: TowerDef, override: ScenarioTowerOverrides, where: str
     }
     return canonicalTower({ ...base, ...override, kind: 'shooter' });
   }
-  for (const forbidden of ['range', 'fireTicks', 'damage', 'targeting'] as const) {
+  for (const forbidden of ['range', 'fireTicks', 'damage', 'targeting', 'targetsTowers'] as const) {
     if (Object.hasOwn(override, forbidden)) {
       throw new Error(`${where}: cannot set shooter field "${forbidden}" on spawner tower.`);
     }
@@ -921,7 +1007,7 @@ export function resolveScenarioConfig(
   shared: { content?: Content; rules?: Rules } = {},
 ): Config {
   const resolved = resolveScenario(manifest, shared);
-  const config = buildMatchConfig(map, mode, resolved.rules, resolved.content, settings);
+  const config = buildMatchConfig(map, mode, resolved.rules, resolved.content, settings, false);
   if (manifest.mechanics?.objective) {
     config.objective = { kind: manifest.mechanics.objective.kind };
   }
@@ -933,6 +1019,9 @@ export function resolveScenarioConfig(
   }
   if (manifest.mechanics?.embodiment) {
     config.embodiment = { ...manifest.mechanics.embodiment };
+  }
+  if (settings) {
+    applyMatchFeatureFlags(config, parseMatchSettings(settings, resolved.content));
   }
   if (manifest.id !== defaultScenarioId) {
     config.scenario = { id: manifest.id, version: manifest.version };

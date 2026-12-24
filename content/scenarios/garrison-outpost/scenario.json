@@ -5,6 +5,9 @@
   "description": "Spawners deploy troops from their own exits and sustain persistent on-map defenders that intercept nearby foes in 1v1 melee combat.",
   "maps": [
     "rocky-pass",
+    "courtyard-clash",
+    "shattered-quarry",
+    "floodplain-crossing",
     "drowned-woods",
     "three-crowns",
     "four-crossroads"
@@ -14,7 +17,12 @@
       "use": ["soldier", "knight"]
     },
     "towers": {
-      "use": ["archer", "barracks", "knight_hall"]
+      "use": ["archer", "barracks", "knight_hall"],
+      "overrides": {
+        "archer": { "health": 12 },
+        "barracks": { "health": 18 },
+        "knight_hall": { "health": 24 }
+      }
     },
     "spirits": {
       "use": ["wisp", "mire"]

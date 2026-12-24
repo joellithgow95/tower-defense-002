@@ -72,7 +72,9 @@ export function blockedCells(s: State, cfg: Config): boolean[] {
   const walk = terrainIds(cfg).map((id) => cfg.content.terrain[id].troops);
   const b = s.terrain.map((k) => !walk[k]);
   for (const t of s.towers) b[t.cell] = true;
-  for (const base of s.bases) b[base] = true;
+  s.bases.forEach((base, p) => {
+    if (!s.basePlaced || s.basePlaced[p]) b[base] = true;
+  });
   return b;
 }
 

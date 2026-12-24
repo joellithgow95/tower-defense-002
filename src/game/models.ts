@@ -171,7 +171,7 @@ export interface ModelTheme {
 }
 
 export const defaultModelTheme: ModelTheme = {
-  towers: { archer: 'round-watchtower', barracks: 'roofed-house', knight_hall: 'fortified-hall' },
+  towers: { archer: 'round-watchtower', stone_tower: 'square-watchtower', barracks: 'roofed-house', knight_hall: 'fortified-hall' },
   troops: { soldier: 'light-infantry', knight: 'armored-knight' },
   spirits: { wisp: 'mist-lantern', mire: 'moss-stone' },
 };
@@ -537,4 +537,84 @@ export function towerFireOverlay() {
   group.add(burning);
 
   return { group, telegraph, burning, flames };
+}
+
+/**
+ * In-battle overhead spirit spark orb: floats gracefully ABOVE towers, castles, and terrain
+ * with a bright core, player-colored energy halo, and orbiting spirit motes.
+ * (The sculpted Wisp & Mire character models in `spiritModel` remain available for menus/social.)
+ */
+export function spiritOrbModel(spiritId: string, player: Player) {
+  const color = PLAYER_COLORS[player];
+  const group = new THREE.Group();
+
+  // Bright inner star core
+  const core = new THREE.Mesh(
+    geo('orb-core', () => new THREE.IcosahedronGeometry(0.16, 1)),
+    new THREE.MeshBasicMaterial({ color: 0xffffff }),
+  );
+  group.add(core);
+
+  // Translucent player-colored glowing aura shell
+  const halo = new THREE.Mesh(
+    geo('orb-halo', () => new THREE.IcosahedronGeometry(0.3, 1)),
+    new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.45, depthWrite: false }),
+  );
+  group.add(halo);
+
+  // Equatorial energy ring + orbiting spirit-flavored sparks
+  const orbit = new THREE.Group();
+  const ring = new THREE.Mesh(
+    geo('orb-ring', () => new THREE.RingGeometry(0.33, 0.39, 24)),
+    new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.65, side: THREE.DoubleSide, depthWrite: false }),
+  );
+  ring.rotation.x = Math.PI / 2;
+  orbit.add(ring);
+  const moteColor = spiritId === 'mire' ? 0x8bc34a : 0x72efdd;
+  const moteGeo = geo('orb-mote', () => new THREE.OctahedronGeometry(0.07, 0));
+  for (let i = 0; i < 3; i++) {
+    const a = (i * Math.PI * 2) / 3;
+    const mote = new THREE.Mesh(moteGeo, new THREE.MeshBasicMaterial({ color: i === 0 ? color : moteColor }));
+    mote.position.set(Math.cos(a) * 0.37, Math.sin(a * 2) * 0.06, Math.sin(a) * 0.37);
+    orbit.add(mote);
+  }
+  group.add(orbit);
+
+  // Subtle vertical light tether down toward ground level so the orb's tile position reads clearly
+  const tether = new THREE.Mesh(
+    geo('orb-tether', () => new THREE.CylinderGeometry(0.015, 0.04, 1.4, 6)),
+    new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.22, depthWrite: false }),
+  );
+  tether.position.y = -0.85;
+  group.add(tether);
+
+  return { group, core, halo, orbit };
+}
+
+/** First-person spirit blade & gauntlet viewmodel attached to the camera while embodied. */
+export function fpWeaponModel(player: Player) {
+  const color = PLAYER_COLORS[player];
+  const group = new THREE.Group();
+
+  // Hilt & gauntlet grip
+  const grip = part(group, tube(0.025, 0.03, 0.16, 6), WOOD, 0, -0.1, 0);
+  grip.castShadow = false;
+  const guard = part(group, box(0.14, 0.03, 0.05), 0xffd166, 0, -0.01, 0);
+  guard.castShadow = false;
+
+  // Stylized glowing spirit blade
+  const blade = part(group, box(0.045, 0.42, 0.018), STEEL, 0, 0.21, 0);
+  blade.castShadow = false;
+  const edge = new THREE.Mesh(
+    geo('fp-blade-glow', () => new THREE.BoxGeometry(0.056, 0.36, 0.012)),
+    new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.72 }),
+  );
+  edge.position.set(0, 0.22, 0);
+  group.add(edge);
+
+  const tip = part(group, cone(0.032, 0.1, 4), STEEL, 0, 0.46, 0);
+  tip.rotation.y = Math.PI / 4;
+  tip.castShadow = false;
+
+  return { group, edge };
 }

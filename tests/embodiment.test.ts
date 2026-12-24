@@ -6,7 +6,7 @@ import { configFor, defaultChoice, defaultConfig, maps } from '../src/core/maps'
 import { Match, fingerprint, runReplay } from '../src/core/match';
 import { SCENARIO_VERSION, parseScenarioManifest, resolveScenarioConfig } from '../src/core/scenario';
 import { configForScenario, isScenario, scenarioIds, scenarioProblems, scenarioTheme } from '../src/core/scenarios';
-import { CELL, avatarAttackTarget, avatarIgniteTarget, createMatch, isAvatarTargetable, step } from '../src/core/sim';
+import { AVATAR_HEAL_TICKS, CELL, REPAIR_CHUNK_HP, avatarAttackTarget, avatarIgniteTarget, createMatch, isAvatarTargetable, step } from '../src/core/sim';
 import type { Action, Config, EmbodimentMechanicConfig, FireMechanicConfig, GameEvent, MapDef } from '../src/core/types';
 import { problems } from '../src/core/validate';
 import { Lockstep } from '../src/net/lockstep';
@@ -65,7 +65,7 @@ function embodiedTestConfig(opts: {
 }
 
 describe('embodiment mechanic: switching, movement and anti-exploit guarantees', () => {
-  it('starts suspended at castle, moves separately from spirit body, and resumes without teleporting or healing', () => {
+  it('drops onto spirit location on first embodiment, then moves separately and resumes without teleporting or healing', () => {
     const cfg = embodiedTestConfig({ embodiment: { moveSpeedPercent: 150 } });
     const s = createMatch(cfg);
 
@@ -73,7 +73,7 @@ describe('embodiment mechanic: switching, movement and anti-exploit guarantees',
     const base0X = (base0 % s.width) * CELL;
     const base0Y = Math.floor(base0 / s.width) * CELL;
 
-    // Initial state: suspended at castle with full HP and zero timers.
+    // Initial state: undeployed at castle with full HP and zero timers.
     expect(s.spirits[0].mode).toBe('walk');
     expect(s.spirits[0].avatar).toEqual({
       hp: 40,
@@ -83,6 +83,7 @@ describe('embodiment mechanic: switching, movement and anti-exploit guarantees',
       respawnTimer: 0,
       attackCooldown: 0,
       abilityCooldown: 0,
+      undeployed: true,
     });
 
     // Walk the overhead spirit south first so spirit (x, y) diverges from castle.
@@ -90,29 +91,27 @@ describe('embodiment mechanic: switching, movement and anti-exploit guarantees',
     for (let i = 0; i < 10; i++) step(s, cfg);
     const walkedSpiritPos = { x: s.spirits[0].x, y: s.spirits[0].y };
     expect(walkedSpiritPos.y).toBeGreaterThan(base0Y);
-    // Avatar stayed suspended at castle.
-    expect(s.spirits[0].avatar!.x).toBe(base0X);
-    expect(s.spirits[0].avatar!.y).toBe(base0Y);
 
-    // Enter embodied mode: resumes at avatar's castle position (NEVER teleports to walkedSpiritPos).
+    // First embodiment materializes right at the spirit's current location (no snap back to castle!).
     step(s, cfg, [{ type: 'spirit-mode', player: 0, mode: 'embodied' }]);
     expect(s.spirits[0].mode).toBe('embodied');
     expect(s.spirits[0].avatar!.status).toBe('active');
-    expect(s.spirits[0].avatar!.x).toBe(base0X);
-    expect(s.spirits[0].avatar!.y).toBe(base0Y);
+    expect(s.spirits[0].avatar!.undeployed).toBeUndefined();
+    expect(s.spirits[0].avatar!.x).toBe(walkedSpiritPos.x);
+    expect(s.spirits[0].avatar!.y).toBe(walkedSpiritPos.y);
     expect(s.spirits[0].dx).toBe(0);
     expect(s.spirits[0].dy).toBe(0);
 
     // Move east while embodied: moves avatar at 150% walkSpeed, leaving overhead spirit body untouched.
     const expectedStep = Math.floor((cfg.content.spirits[s.spirits[0].id].walkSpeed * 150) / 100);
     step(s, cfg, [{ type: 'spirit-move', player: 0, x: 1, y: 0 }]);
-    expect(s.spirits[0].avatar!.x).toBe(base0X + expectedStep);
-    expect(s.spirits[0].avatar!.y).toBe(base0Y);
+    expect(s.spirits[0].avatar!.x).toBe(walkedSpiritPos.x + expectedStep);
+    expect(s.spirits[0].avatar!.y).toBe(walkedSpiritPos.y);
     expect({ x: s.spirits[0].x, y: s.spirits[0].y }).toEqual(walkedSpiritPos);
 
     for (let i = 0; i < 19; i++) step(s, cfg);
     const savedPos = { x: s.spirits[0].avatar!.x, y: s.spirits[0].avatar!.y };
-    expect(savedPos.x).toBe(base0X + expectedStep * 20);
+    expect(savedPos.x).toBe(walkedSpiritPos.x + expectedStep * 20);
 
     // Simulate damage to avatar, then switch back to cursor mode (match never pauses).
     s.spirits[0].avatar!.hp = 17;
@@ -128,10 +127,61 @@ describe('embodiment mechanic: switching, movement and anti-exploit guarantees',
     for (let i = 0; i < 15; i++) step(s, cfg);
     expect(s.spirits[0].avatar).toMatchObject({ status: 'suspended', hp: 17, x: savedPos.x, y: savedPos.y });
 
-    // Return to embodied mode: exact saved position and exact damaged HP!
+    // Return to embodied mode: exact saved position (NEVER teleports to walkedSpiritPos again) and exact damaged HP!
     step(s, cfg, [{ type: 'spirit-mode', player: 0, mode: 'embodied' }]);
     expect(s.spirits[0].mode).toBe('embodied');
     expect(s.spirits[0].avatar).toMatchObject({ status: 'active', hp: 17, x: savedPos.x, y: savedPos.y });
+  });
+
+  it('heals active embodied avatars at their home castle and lets walking spirits repair damaged non-burning towers for gold', () => {
+    const cfg = embodiedTestConfig({
+      startingTowers: [{ player: 0, id: 'archer', x: 2, y: 2 }],
+    });
+    const s = createMatch(cfg);
+
+    // 1. Active embodied avatar regenerates at home castle (+1 HP per AVATAR_HEAL_TICKS) and stops at maxHealth.
+    step(s, cfg, [{ type: 'spirit-mode', player: 0, mode: 'embodied' }]);
+    s.spirits[0].avatar!.hp = 35;
+    for (let i = 0; i < AVATAR_HEAL_TICKS * 3; i++) step(s, cfg);
+    expect(s.spirits[0].avatar!.hp).toBe(38);
+
+    // Away from home castle, avatar does not regenerate.
+    s.spirits[0].avatar!.x = 5 * CELL;
+    for (let i = 0; i < AVATAR_HEAL_TICKS * 3; i++) step(s, cfg);
+    expect(s.spirits[0].avatar!.hp).toBe(38);
+
+    // 2. Walking spirit repairs a damaged friendly tower within reach for 1g per 2 HP (up to REPAIR_CHUNK_HP per action).
+    step(s, cfg, [{ type: 'spirit-mode', player: 0, mode: 'walk' }]);
+    const archer = s.towers[0];
+    archer.hp = 3; // missing 9 HP (max 12)
+    // Out of reach at castle (0,2) -> archer is at (2,2) (dist 2.0 > wisp reach 1.5).
+    expect(step(s, cfg, [{ type: 'repair', player: 0, x: 2, y: 2 }])).toContainEqual(
+      expect.objectContaining({ type: 'refused', reason: 'out-of-reach' }),
+    );
+    // Walk within reach of (2,2).
+    s.spirits[0].x = 2 * CELL;
+    s.spirits[0].y = 2 * CELL;
+    // Refuses while actively burning.
+    archer.fire = { phase: 'burning', timer: 0, spreadTimer: 10, burnTimer: 10 };
+    expect(step(s, cfg, [{ type: 'repair', player: 0, x: 2, y: 2 }])).toContainEqual(
+      expect.objectContaining({ type: 'refused', reason: 'burning' }),
+    );
+    delete archer.fire;
+
+    const goldBefore = s.gold[0];
+    const r1 = step(s, cfg, [{ type: 'repair', player: 0, x: 2, y: 2 }]);
+    expect(r1).toContainEqual({ type: 'repaired', player: 0, uid: archer.uid, cell: archer.cell, amount: REPAIR_CHUNK_HP, cost: 3 });
+    expect(archer.hp).toBe(3 + REPAIR_CHUNK_HP); // 9 HP
+    expect(s.gold[0]).toBe(goldBefore - 3);
+
+    // Second repair tops off the remaining 3 HP for 2 gold.
+    const r2 = step(s, cfg, [{ type: 'repair', player: 0, x: 2, y: 2 }]);
+    expect(r2).toContainEqual({ type: 'repaired', player: 0, uid: archer.uid, cell: archer.cell, amount: 3, cost: 2 });
+    expect(archer.hp).toBe(12);
+    // Already at full health -> refused cleanly.
+    expect(step(s, cfg, [{ type: 'repair', player: 0, x: 2, y: 2 }])).toContainEqual(
+      expect.objectContaining({ type: 'refused', reason: 'full-health' }),
+    );
   });
 
   it('respects terrain obstacles and enemy buildings while embodied, and refuses build/sell/hold while allowing launch', () => {
@@ -748,6 +798,65 @@ describe('embodiment mechanic: online lockstep sync, RoomCore cleaning and v5 re
     expect(replay.config.embodiment).toEqual(a.game!.config.embodiment);
     expect(fingerprint(runReplay(replay))).toBe(fp);
   });
+
+  it('unleashes Wisp Wildfire Surge (AoE damage + wood ignition) and Mire Quake (AoE damage + stone damage + slow debuff)', () => {
+    const cfg = configForScenario('avatar-breach', { map: 'rocky-pass', mode: 'duel' });
+    cfg.map = {
+      name: 'Spirit powers test',
+      rows: ['...........', '...........', '1.........2', '...........', '...........'],
+      startingTowers: [
+        { player: 1, id: 'archer', x: 5, y: 1 }, // wood (12 HP)
+        { player: 1, id: 'breach_stone_tower', x: 6, y: 2 }, // stone (40 HP)
+        { player: 0, id: 'breach_stone_tower', x: 3, y: 2 }, // player 0 stone (40 HP)
+      ],
+    };
+    const s = createMatch(cfg);
+    // P0 is Wisp, P1 is Mire. Enter embodied mode for both.
+    step(s, cfg, [
+      { type: 'spirit-mode', player: 0, mode: 'embodied' },
+      { type: 'spirit-mode', player: 1, mode: 'embodied' },
+    ]);
+    s.spirits[0].avatar!.x = 5 * CELL;
+    s.spirits[0].avatar!.y = 2 * CELL;
+    // Place two enemy troops near P0: a Soldier (6 HP, killed) and a Knight (36 HP, damaged).
+    s.troops.push(
+      { uid: 500, id: 'soldier', player: 1, target: 0, hp: 6, from: 2 * s.width + 5, to: 2 * s.width + 4, progress: 0 },
+      { uid: 501, id: 'knight', player: 1, target: 0, hp: 36, from: 2 * s.width + 6, to: 2 * s.width + 5, progress: 0 },
+    );
+
+    const wispEvents = step(s, cfg, [{ type: 'avatar-power', player: 0 }]);
+    expect(wispEvents).toContainEqual(expect.objectContaining({ type: 'avatar-power', player: 0, kind: 'wildfire', troopsHit: 2, towersHit: 2 }));
+    expect(s.troops.some((t) => t.uid === 500)).toBe(false); // Soldier killed by 12 AoE damage
+    expect(s.troops.find((t) => t.uid === 501)?.hp).toBe(24); // Knight took 12 damage
+    expect(s.towers.find((t) => t.uid === 1)?.fire?.phase).toBe('burning'); // Enemy wood archer ignited!
+    expect(s.towers.find((t) => t.uid === 1)?.hp).toBe(8); // 12 - 4 towerDamage
+    expect(s.towers.find((t) => t.uid === 2)?.hp).toBe(20); // Enemy stone took 4 towerDamage (24 - 4)
+    expect(s.spirits[0].avatar!.powerCooldown).toBe(1199);
+
+    // Cooldown prevents immediate recast.
+    expect(step(s, cfg, [{ type: 'avatar-power', player: 0 }])).toContainEqual({
+      type: 'refused',
+      action: { type: 'avatar-power', player: 0 },
+      reason: 'on-cooldown',
+    });
+
+    // Now test P1 (Mire) Mire Quake near P0's stone tower and a P0 knight!
+    s.spirits[1].avatar!.x = 3 * CELL;
+    s.spirits[1].avatar!.y = 2 * CELL;
+    s.troops.push({ uid: 600, id: 'knight', player: 0, target: 1, hp: 30, from: 2 * s.width + 3, to: 2 * s.width + 4, progress: 0 });
+    const mireEvents = step(s, cfg, [{ type: 'avatar-power', player: 1 }]);
+    expect(mireEvents).toContainEqual(expect.objectContaining({ type: 'avatar-power', player: 1, kind: 'quake', troopsHit: 1, towersHit: 1 }));
+    expect(s.towers.find((t) => t.uid === 3)?.hp).toBe(14); // Stone tower took 10 siege damage (24 - 10)!
+    const slowed = s.troops.find((t) => t.uid === 600)!;
+    expect(slowed.hp).toBe(20); // Took 10 AoE damage
+    expect(slowed.slowPercent).toBe(45);
+    expect(slowed.slowTimer).toBe(299);
+    // Verify slowed troop moves slower than normal speed.
+    const progressBefore = slowed.progress;
+    step(s, cfg);
+    const normalStep = Math.floor((cfg.content.troops.knight.speed * 115) / 100);
+    expect(slowed.progress - progressBefore).toBeLessThan(normalStep);
+  });
 });
 
 describe('avatar-breach scenario pack: validation, bots, v5 replay and full combined sync', () => {
@@ -759,24 +868,26 @@ describe('avatar-breach scenario pack: validation, bots, v5 replay and full comb
     const cfg = configForScenario('avatar-breach', { map: 'rocky-pass', mode: 'duel' });
     expect(problems(cfg)).toEqual([]);
     expect(cfg.scenario).toEqual({ id: 'avatar-breach', version: 1 });
-    expect(cfg.content.towers.archer).toMatchObject({ material: 'wood', health: 12 });
+    expect(cfg.content.towers.archer).toMatchObject({ material: 'wood', health: 12, extendsTerritory: false });
     expect(cfg.content.towers.barracks).toMatchObject({ material: 'wood', health: 18 });
     expect(cfg.content.towers.knight_hall).toMatchObject({ material: 'wood', health: 24 });
     expect(cfg.content.towers.breach_stone_tower).toEqual({
       label: 'Stone Tower',
       kind: 'shooter',
-      cost: 35,
+      cost: 40,
       range: 2500,
       fireTicks: 48,
       damage: 2,
       material: 'stone',
-      health: 40,
+      health: 24,
+      targetsTowers: false,
+      extendsTerritory: false,
     });
     expect(cfg.content.spirits.wisp.kit).toEqual(['archer', 'breach_stone_tower', 'barracks']);
     expect(cfg.content.spirits.mire.kit).toEqual(['archer', 'breach_stone_tower', 'knight_hall']);
     expect(cfg.fire).toEqual({
-      ignitionTick: 3600,
-      ignitionIntervalTicks: 1800,
+      ignitionTick: 4800,
+      ignitionIntervalTicks: 3600,
       telegraphTicks: 180,
       spreadTicks: 120,
       burnTickInterval: 60,
@@ -789,21 +900,42 @@ describe('avatar-breach scenario pack: validation, bots, v5 replay and full comb
       localCapacity: 3,
       guardRadius: 2500,
       rallyRadius: 4000,
-      meleeDamage: 2,
+      meleeDamage: 3,
       meleeTicks: 30,
       consumeCapacityWhileDeployed: true,
     });
     expect(cfg.embodiment).toEqual({
-      maxHealth: 40,
+      maxHealth: 30,
       moveSpeedPercent: 100,
-      attackDamage: 5,
+      attackDamage: 4,
       attackRange: 1500,
       attackCooldownTicks: 30,
       respawnTicks: 1800,
       suspendedTargetable: false,
       ability: 'ignite',
-      abilityCooldownTicks: 300,
+      abilityCooldownTicks: 420,
       abilityRange: 1500,
+      powers: {
+        mire: {
+          kind: 'quake',
+          label: 'Mire Quake',
+          radius: 3000,
+          cooldownTicks: 1200,
+          troopDamage: 10,
+          towerDamage: 10,
+          slowTicks: 300,
+          slowPercent: 45,
+        },
+        wisp: {
+          kind: 'wildfire',
+          label: 'Wildfire Surge',
+          radius: 2800,
+          cooldownTicks: 1200,
+          troopDamage: 12,
+          towerDamage: 4,
+          ignitesWood: true,
+        },
+      },
     });
     expect(scenarioTheme('avatar-breach')).toEqual({
       towers: { breach_stone_tower: 'square-watchtower' },
@@ -910,6 +1042,110 @@ describe('avatar-breach scenario pack: validation, bots, v5 replay and full comb
     const replay = JSON.parse(JSON.stringify(a.game!.match.replay()));
     expect(replay.version).toBe(5);
     expect(fingerprint(runReplay(replay))).toBe(fp);
+  });
+
+  it('unleashes Wisp Wildfire Surge (AoE damage + wood ignition) and Mire Quake (AoE damage + stone damage + slow debuff)', () => {
+    const cfg = configForScenario('avatar-breach', { map: 'rocky-pass', mode: 'duel' });
+    cfg.map = {
+      name: 'Spirit powers test',
+      rows: ['...........', '...........', '1.........2', '...........', '...........'],
+      startingTowers: [
+        { player: 1, id: 'archer', x: 5, y: 1 }, // wood (12 HP)
+        { player: 1, id: 'breach_stone_tower', x: 6, y: 2 }, // stone (40 HP)
+        { player: 0, id: 'breach_stone_tower', x: 3, y: 2 }, // player 0 stone (40 HP)
+      ],
+    };
+    const s = createMatch(cfg);
+    // P0 is Wisp, P1 is Mire. Enter embodied mode for both.
+    step(s, cfg, [
+      { type: 'spirit-mode', player: 0, mode: 'embodied' },
+      { type: 'spirit-mode', player: 1, mode: 'embodied' },
+    ]);
+    s.spirits[0].avatar!.x = 5 * CELL;
+    s.spirits[0].avatar!.y = 2 * CELL;
+    // Place two enemy troops near P0: a Soldier (6 HP, killed) and a Knight (36 HP, damaged).
+    s.troops.push(
+      { uid: 500, id: 'soldier', player: 1, target: 0, hp: 6, from: 2 * s.width + 5, to: 2 * s.width + 4, progress: 0 },
+      { uid: 501, id: 'knight', player: 1, target: 0, hp: 36, from: 2 * s.width + 6, to: 2 * s.width + 5, progress: 0 },
+    );
+
+    const wispEvents = step(s, cfg, [{ type: 'avatar-power', player: 0 }]);
+    expect(wispEvents).toContainEqual(expect.objectContaining({ type: 'avatar-power', player: 0, kind: 'wildfire', troopsHit: 2, towersHit: 2 }));
+    expect(s.troops.some((t) => t.uid === 500)).toBe(false); // Soldier killed by 12 AoE damage
+    expect(s.troops.find((t) => t.uid === 501)?.hp).toBe(24); // Knight took 12 damage
+    expect(s.towers.find((t) => t.uid === 1)?.fire?.phase).toBe('burning'); // Enemy wood archer ignited!
+    expect(s.towers.find((t) => t.uid === 1)?.hp).toBe(8); // 12 - 4 towerDamage
+    expect(s.towers.find((t) => t.uid === 2)?.hp).toBe(20); // Enemy stone took 4 towerDamage (24 - 4)
+    expect(s.spirits[0].avatar!.powerCooldown).toBe(1199);
+
+    // Cooldown prevents immediate recast.
+    expect(step(s, cfg, [{ type: 'avatar-power', player: 0 }])).toContainEqual({
+      type: 'refused',
+      action: { type: 'avatar-power', player: 0 },
+      reason: 'on-cooldown',
+    });
+
+    // Now test P1 (Mire) Mire Quake near P0's stone tower and a P0 knight!
+    s.spirits[1].avatar!.x = 3 * CELL;
+    s.spirits[1].avatar!.y = 2 * CELL;
+    s.troops.push({ uid: 600, id: 'knight', player: 0, target: 1, hp: 30, from: 2 * s.width + 3, to: 2 * s.width + 4, progress: 0 });
+    const mireEvents = step(s, cfg, [{ type: 'avatar-power', player: 1 }]);
+    expect(mireEvents).toContainEqual(expect.objectContaining({ type: 'avatar-power', player: 1, kind: 'quake', troopsHit: 1, towersHit: 1 }));
+    expect(s.towers.find((t) => t.uid === 3)?.hp).toBe(14); // Stone tower took 10 siege damage (24 - 10)!
+    const slowed = s.troops.find((t) => t.uid === 600)!;
+    expect(slowed.hp).toBe(20); // Took 10 AoE damage
+    expect(slowed.slowPercent).toBe(45);
+    expect(slowed.slowTimer).toBe(299);
+    // Verify slowed troop moves slower than normal speed.
+    const progressBefore = slowed.progress;
+    step(s, cfg);
+    const normalStep = Math.floor((cfg.content.troops.knight.speed * 115) / 100);
+    expect(slowed.progress - progressBefore).toBeLessThan(normalStep);
+  });
+
+  it('lets embodied avatars smash enemy towers with Strike, keeps Stone Towers anti-troop only, and restricts territory spread to spawners', () => {
+    const cfg = configForScenario('avatar-breach', { map: 'rocky-pass', mode: 'duel' });
+    cfg.map = {
+      name: 'Anti-creep test',
+      rows: ['...........', '...........', '1.........2', '...........', '...........'],
+      startingTowers: [
+        { player: 0, id: 'breach_stone_tower', x: 3, y: 2 },
+        { player: 1, id: 'breach_stone_tower', x: 5, y: 2 },
+        { player: 0, id: 'barracks', x: 1, y: 0 },
+      ],
+    };
+    const s = createMatch(cfg);
+
+    // 1. Stone Towers (targetsTowers: false) do NOT shoot each other even when 2 cells apart (within 2.5 range).
+    const p0Stone = s.towers.find((t) => t.uid === 1)!;
+    const p1Stone = s.towers.find((t) => t.uid === 2)!;
+    for (let i = 0; i < 60; i++) step(s, cfg);
+    expect(p0Stone.hp).toBe(24);
+    expect(p1Stone.hp).toBe(24);
+
+    // 2. Territory: Stone Tower at (3,2) does NOT extend territory to (6,2) (dist 3 from Stone, dist 5 from Barracks (1,0)),
+    // while Barracks at (1,0) DOES extend territory to (4,0) (dist 3 from Barracks, dist 4 from Castle (0,2)).
+    expect(step(s, cfg, [
+      { type: 'spirit-mode', player: 0, mode: 'cursor' },
+      { type: 'build', player: 0, tower: 'archer', x: 6, y: 2 },
+    ])).toContainEqual(expect.objectContaining({ type: 'refused', reason: 'not-your-land' }));
+    expect(step(s, cfg, [{ type: 'build', player: 0, tower: 'archer', x: 4, y: 0 }])).not.toContainEqual(
+      expect.objectContaining({ type: 'refused' }),
+    );
+
+    // 3. Embodied avatar F Strike smashes enemy Stone Tower in melee (5 dmg/strike, 5 strikes destroys 24-HP Stone Tower).
+    step(s, cfg, [{ type: 'spirit-mode', player: 0, mode: 'embodied' }]);
+    s.spirits[0].avatar!.x = 4 * CELL;
+    s.spirits[0].avatar!.y = 2 * CELL;
+    let destroyed = false;
+    for (let strike = 0; strike < 5 && !destroyed; strike++) {
+      const events = step(s, cfg, [{ type: 'avatar-attack', player: 0 }]);
+      expect(events).toContainEqual(expect.objectContaining({ type: 'avatar-attack', player: 0, tower: p1Stone.uid }));
+      if (events.some((e) => e.type === 'tower-destroyed' && e.uid === p1Stone.uid)) destroyed = true;
+      for (let wait = 0; wait < cfg.embodiment!.attackCooldownTicks && !destroyed; wait++) step(s, cfg);
+    }
+    expect(destroyed).toBe(true);
+    expect(s.towers.some((t) => t.uid === p1Stone.uid)).toBe(false);
   });
 });
 

@@ -2,43 +2,64 @@
   "version": 1,
   "id": "avatar-breach",
   "name": "Avatar Breach (Embodiment + Fire + Garrisons)",
-  "description": "Switch between overhead spirit mode and a close third-person embodied avatar to fight troops, rally garrison defenders behind your charge, and ignite wooden mazes.",
+  "description": "Switch between overhead spirit mode and a close third-person embodied avatar to fight troops, launch garrison assaults, and ignite wooden mazes.",
   "maps": [
     "rocky-pass",
+    "courtyard-clash",
+    "shattered-quarry",
+    "floodplain-crossing",
     "drowned-woods",
     "three-crowns",
     "four-crossroads"
   ],
   "content": {
     "troops": {
-      "use": ["soldier", "knight"]
+      "use": ["soldier", "knight"],
+      "overrides": {
+        "soldier": {
+          "health": 14,
+          "speed": 1650,
+          "damage": 2,
+          "bounty": 2
+        },
+        "knight": {
+          "speed": 950,
+          "damage": 4
+        }
+      }
     },
     "towers": {
       "use": ["archer", "barracks", "knight_hall"],
       "overrides": {
         "archer": {
           "material": "wood",
-          "health": 12
+          "health": 12,
+          "extendsTerritory": false
         },
         "barracks": {
           "material": "wood",
-          "health": 18
+          "health": 18,
+          "garrison": 3
         },
         "knight_hall": {
           "material": "wood",
-          "health": 24
+          "health": 24,
+          "spawnTicks": 420,
+          "garrison": 2
         }
       },
       "define": {
         "breach_stone_tower": {
           "label": "Stone Tower",
           "kind": "shooter",
-          "cost": 35,
+          "cost": 40,
           "range": 2500,
           "fireTicks": 48,
           "damage": 2,
           "material": "stone",
-          "health": 40
+          "health": 24,
+          "targetsTowers": false,
+          "extendsTerritory": false
         }
       }
     },
@@ -65,8 +86,8 @@
       "kind": "elimination"
     },
     "fire": {
-      "ignitionTick": 3600,
-      "ignitionIntervalTicks": 1800,
+      "ignitionTick": 4800,
+      "ignitionIntervalTicks": 3600,
       "telegraphTicks": 180,
       "spreadTicks": 120,
       "burnTickInterval": 60,
@@ -79,21 +100,42 @@
       "localCapacity": 3,
       "guardRadius": 2500,
       "rallyRadius": 4000,
-      "meleeDamage": 2,
+      "meleeDamage": 3,
       "meleeTicks": 30,
       "consumeCapacityWhileDeployed": true
     },
     "embodiment": {
-      "maxHealth": 40,
+      "maxHealth": 30,
       "moveSpeedPercent": 100,
-      "attackDamage": 5,
+      "attackDamage": 4,
       "attackRange": 1500,
       "attackCooldownTicks": 30,
       "respawnTicks": 1800,
       "suspendedTargetable": false,
       "ability": "ignite",
-      "abilityCooldownTicks": 300,
-      "abilityRange": 1500
+      "abilityCooldownTicks": 420,
+      "abilityRange": 1500,
+      "powers": {
+        "wisp": {
+          "kind": "wildfire",
+          "label": "Wildfire Surge",
+          "radius": 2800,
+          "cooldownTicks": 1200,
+          "troopDamage": 12,
+          "towerDamage": 4,
+          "ignitesWood": true
+        },
+        "mire": {
+          "kind": "quake",
+          "label": "Mire Quake",
+          "radius": 3000,
+          "cooldownTicks": 1200,
+          "troopDamage": 10,
+          "towerDamage": 10,
+          "slowTicks": 300,
+          "slowPercent": 45
+        }
+      }
     }
   },
   "theme": {

@@ -8,7 +8,7 @@ import troops from '../../content/troops.json';
 import spirits from '../../content/spirits.json';
 import terrain from '../../content/terrain.json';
 import machines from '../../content/machines.json';
-import type { BalanceOverrides, Config, Content, MachineDef, MapDef, MatchPresetId, MatchSettings, Rules, SpiritDef, TerrainDef, TowerDef, TowerOverrides, TroopOverrides } from './types';
+import type { BalanceOverrides, Config, Content, EmbodimentMechanicConfig, FireMechanicConfig, FloodingConfig, GarrisonMechanicConfig, MachineDef, MapDef, MatchPresetId, MatchSettings, Rules, SpiritDef, TerrainDef, TowerDef, TowerOverrides, TroopOverrides } from './types';
 
 export const content: Content = { troops, towers: towers as Record<string, TowerDef>, spirits: spirits as Record<string, SpiritDef>, terrain: terrain as Record<string, TerrainDef>, machines: machines as Record<string, MachineDef> };
 export const gameRules: Rules = rules;
@@ -41,6 +41,80 @@ export const matchPresets = {
   'quick-start': { label: 'Quick start', overrides: { rules: { startingGold: 120, goldPerIncome: 4 } } },
 } satisfies Record<MatchPresetId, { label: string; overrides: BalanceOverrides }>;
 export const defaultMatchSettings: MatchSettings = { preset: 'default' };
+/** Default opening base-placement phase: 15s scouting timer before auto-plant. */
+export const DEFAULT_BASE_PLACEMENT_TIMEOUT = 900;
+/** Default seasonal river-flooding cadence: warns at 40s for 4s, floods riverbanks for 12s, repeats every 50s. */
+export const DEFAULT_FLOODING: FloodingConfig = {
+  firstFloodTicks: 2400,
+  intervalTicks: 3000,
+  warnTicks: 240,
+  durationTicks: 720,
+  towerDamage: 4,
+};
+/** Default modular Garrison mechanic used when toggled ON in Custom Match rules. */
+export const DEFAULT_GARRISONS: GarrisonMechanicConfig = {
+  spawnOrigin: 'spawner',
+  deploymentPolicy: 'manual',
+  localDefenders: true,
+  localCapacity: 3,
+  guardRadius: 2500,
+  rallyRadius: 4000,
+  meleeDamage: 3,
+  meleeTicks: 30,
+  consumeCapacityWhileDeployed: true,
+};
+/** Default modular Fire & Firestorms mechanic used when toggled ON in Custom Match rules. */
+export const DEFAULT_FIRE: FireMechanicConfig = {
+  ignitionTick: 4800,
+  ignitionIntervalTicks: 3600,
+  telegraphTicks: 180,
+  spreadTicks: 120,
+  burnTickInterval: 60,
+  burnDamage: 2,
+};
+/** Default modular Embodied Avatar mechanic used when toggled ON in Custom Match rules. */
+export const DEFAULT_EMBODIMENT: EmbodimentMechanicConfig = {
+  maxHealth: 30,
+  moveSpeedPercent: 100,
+  attackDamage: 4,
+  attackRange: 1500,
+  attackCooldownTicks: 30,
+  respawnTicks: 1800,
+  suspendedTargetable: false,
+  powers: {
+    wisp: {
+      kind: 'wildfire',
+      label: 'Wildfire Surge',
+      radius: 2800,
+      cooldownTicks: 1200,
+      troopDamage: 12,
+      towerDamage: 4,
+      ignitesWood: true,
+    },
+    mire: {
+      kind: 'quake',
+      label: 'Mire Quake',
+      radius: 3000,
+      cooldownTicks: 1200,
+      troopDamage: 10,
+      towerDamage: 10,
+      slowTicks: 300,
+      slowPercent: 45,
+    },
+  },
+};
+const DEFAULT_STONE_TOWER: TowerDef = {
+  label: 'Stone Tower',
+  kind: 'shooter',
+  cost: 40,
+  range: 2500,
+  fireTicks: 48,
+  damage: 2,
+  material: 'stone',
+  health: 24,
+  targetsTowers: false,
+  extendsTerritory: false,
+};
 
 /** Inclusive whole-number limits for experimental overrides, also used by the lobby. */
 type Bounds<T> = { [K in keyof T]-?: readonly [number, number] };
@@ -119,13 +193,100 @@ function parseBalanceOverrides(value: unknown, allowedContent: Content = content
 /** Validate settings received as JSON and copy their keys in a predictable order. */
 export function parseMatchSettings(value: unknown, allowedContent: Content = content): MatchSettings {
   const fields = objectAt(value, 'match settings');
-  checkKeys(fields, { preset: true, overrides: true }, 'match settings');
+  checkKeys(fields, { preset: true, overrides: true, freeBasePlacement: true, flooding: true, garrisons: true, embodiment: true, fire: true }, 'match settings');
   if (!Object.hasOwn(fields, 'preset') || typeof fields.preset !== 'string' || !Object.hasOwn(matchPresets, fields.preset)) {
     throw new Error(`Unknown match preset. Choose ${Object.keys(matchPresets).join(' or ')}.`);
   }
   const settings: MatchSettings = { preset: fields.preset as MatchPresetId };
   if (Object.hasOwn(fields, 'overrides')) settings.overrides = parseBalanceOverrides(fields.overrides, allowedContent);
+  if (Object.hasOwn(fields, 'freeBasePlacement')) {
+    if (typeof fields.freeBasePlacement !== 'boolean') throw new Error('match settings.freeBasePlacement must be true or false.');
+    if (fields.freeBasePlacement) settings.freeBasePlacement = true;
+  }
+  if (Object.hasOwn(fields, 'flooding')) {
+    if (typeof fields.flooding !== 'boolean') throw new Error('match settings.flooding must be true or false.');
+    if (fields.flooding) settings.flooding = true;
+  }
+  for (const flag of ['garrisons', 'embodiment', 'fire'] as const) {
+    if (Object.hasOwn(fields, flag)) {
+      if (typeof fields[flag] !== 'boolean') throw new Error(`match settings.${flag} must be true or false.`);
+      settings[flag] = fields[flag];
+    }
+  }
   return settings;
+}
+
+/**
+ * Apply modular feature flags (`garrisons`, `embodiment`, `fire`) onto a resolved Config.
+ * When a flag is omitted (`undefined`), the scenario's own mechanics remain untouched.
+ */
+export function applyMatchFeatureFlags(config: Config, settings: MatchSettings) {
+  const ensureTowerHealth = () => {
+    const defaults: Record<string, number> = { archer: 12, barracks: 18, knight_hall: 24 };
+    for (const [id, def] of Object.entries(config.content.towers)) {
+      if (def.health === undefined) def.health = defaults[id] ?? 16;
+    }
+  };
+
+  if (settings.garrisons === true) {
+    if (!config.garrisons) {
+      config.garrisons = structuredClone(DEFAULT_GARRISONS);
+      ensureTowerHealth();
+      if (config.content.towers.barracks?.kind === 'spawner') config.content.towers.barracks.garrison = Math.min(config.content.towers.barracks.garrison, 3);
+      if (config.content.towers.knight_hall?.kind === 'spawner') config.content.towers.knight_hall.garrison = Math.min(config.content.towers.knight_hall.garrison, 2);
+    }
+  } else if (settings.garrisons === false) {
+    delete config.garrisons;
+  }
+
+  if (settings.fire === true) {
+    if (!config.fire) config.fire = structuredClone(DEFAULT_FIRE);
+    ensureTowerHealth();
+    for (const id of ['archer', 'barracks', 'knight_hall']) {
+      const def = config.content.towers[id];
+      if (def && !def.material) def.material = 'wood';
+    }
+    const hasStoneTower = Object.values(config.content.towers).some((t) => t.kind === 'shooter' && t.material === 'stone');
+    if (!hasStoneTower) {
+      config.content.towers.stone_tower = structuredClone(DEFAULT_STONE_TOWER);
+      for (const sp of Object.values(config.content.spirits)) {
+        if (!sp.kit.includes('stone_tower')) {
+          const insertAt = sp.kit.includes('archer') ? sp.kit.indexOf('archer') + 1 : 0;
+          sp.kit.splice(insertAt, 0, 'stone_tower');
+        }
+      }
+    }
+  } else if (settings.fire === false) {
+    delete config.fire;
+  }
+
+  if (settings.embodiment === true) {
+    if (!config.embodiment) {
+      config.embodiment = structuredClone(DEFAULT_EMBODIMENT);
+    }
+  } else if (settings.embodiment === false) {
+    delete config.embodiment;
+  }
+
+  // Keep Avatar Ignite & power wood-ignition synced cleanly with whether Fire is active.
+  if (config.embodiment) {
+    if (config.fire && !config.embodiment.ability) {
+      config.embodiment.ability = 'ignite';
+      config.embodiment.abilityCooldownTicks = 420;
+      config.embodiment.abilityRange = 1500;
+    } else if (!config.fire) {
+      if (config.embodiment.ability === 'ignite') {
+        delete config.embodiment.ability;
+        delete config.embodiment.abilityCooldownTicks;
+        delete config.embodiment.abilityRange;
+      }
+      if (config.embodiment.powers) {
+        for (const power of Object.values(config.embodiment.powers)) {
+          if (power.ignitesWood) delete power.ignitesWood;
+        }
+      }
+    }
+  }
 }
 
 function applyOverrides(config: Config, overrides: BalanceOverrides) {
@@ -145,11 +306,22 @@ export function buildMatchConfig(
   baseRules: Rules,
   baseContent: Content,
   settings: MatchSettings = defaultMatchSettings,
+  applyFeatures = true,
 ): Config {
   const selected = parseMatchSettings(settings, baseContent);
-  const config = structuredClone({ map, rules: baseRules, content: baseContent, teams: modes[mode].teams });
+  const config: Config = structuredClone({ map, rules: baseRules, content: baseContent, teams: modes[mode].teams });
   applyOverrides(config, parseBalanceOverrides(matchPresets[selected.preset].overrides, config.content));
   if (selected.overrides) applyOverrides(config, selected.overrides);
+  if (selected.freeBasePlacement) {
+    config.basePlacement = {
+      timeoutTicks: DEFAULT_BASE_PLACEMENT_TIMEOUT,
+      minEnemyDistance: Math.max(4, config.rules.castleNoBuildRadius + 1),
+    };
+  }
+  if (selected.flooding) {
+    config.flooding = { ...DEFAULT_FLOODING };
+  }
+  if (applyFeatures) applyMatchFeatureFlags(config, selected);
   return config;
 }
 

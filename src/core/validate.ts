@@ -44,6 +44,12 @@ export function problems(config: Config): string[] {
     if (config.fire !== undefined && t.material === 'wood' && (t.health === undefined || !Number.isInteger(t.health) || t.health <= 0)) {
       out.push(`${where}: wood buildings need a whole-number "health" above 0 when the fire mechanic is active.`);
     }
+    if (t.extendsTerritory !== undefined && typeof t.extendsTerritory !== 'boolean') {
+      out.push(`${where}: "extendsTerritory" must be true or false.`);
+    }
+    if (t.kind === 'shooter' && t.targetsTowers !== undefined && typeof t.targetsTowers !== 'boolean') {
+      out.push(`${where}: "targetsTowers" must be true or false.`);
+    }
   }
   for (const [id, sp] of Object.entries(content.spirits)) {
     const where = `content/spirits.json → ${id}`;
@@ -157,6 +163,23 @@ export function problems(config: Config): string[] {
         }
         if (emb.abilityRange !== undefined) {
           out.push('embodiment mechanic: "abilityRange" is only allowed when "ability" is set.');
+        }
+      }
+      if (emb.powers !== undefined) {
+        for (const [spiritId, power] of Object.entries(emb.powers)) {
+          if (!Object.hasOwn(content.spirits, spiritId)) {
+            out.push(`embodiment mechanic: power defined for unknown spirit "${spiritId}".`);
+          }
+          if (power.kind !== 'wildfire' && power.kind !== 'quake') {
+            out.push(`embodiment mechanic: powers.${spiritId}.kind must be "wildfire" or "quake".`);
+          }
+          checkRange(`powers.${spiritId}.radius`, power.radius, 500, 10_000);
+          checkRange(`powers.${spiritId}.cooldownTicks`, power.cooldownTicks, 60, 36_000);
+          checkRange(`powers.${spiritId}.troopDamage`, power.troopDamage, 0, 1_000);
+          checkRange(`powers.${spiritId}.towerDamage`, power.towerDamage, 0, 1_000);
+          if (power.ignitesWood && config.fire === undefined) {
+            out.push(`embodiment mechanic: powers.${spiritId}.ignitesWood requires the fire mechanic to be enabled.`);
+          }
         }
       }
     }
@@ -300,5 +323,30 @@ export function mapProblems(map: MapDef): string[] {
     }
   }
   if (new Set(map.modes).size !== map.modes.length) out.push(`${where}: a mode is listed twice in "modes".`);
+  if (map.randomRocks !== undefined) {
+    const r = map.randomRocks;
+    if (!r || typeof r !== 'object' || Array.isArray(r)) {
+      out.push(`${where}: "randomRocks" must be an object with whole numbers "min" and "max".`);
+    } else {
+      if (!Number.isInteger(r.min) || r.min < 0) out.push(`${where}: "randomRocks.min" must be a whole number 0 or above.`);
+      if (!Number.isInteger(r.max) || r.max < (Number.isInteger(r.min) ? r.min : 0)) {
+        out.push(`${where}: "randomRocks.max" must be a whole number greater than or equal to "min".`);
+      }
+      if (r.castleClearRadius !== undefined && (!Number.isInteger(r.castleClearRadius) || r.castleClearRadius < 1)) {
+        out.push(`${where}: "randomRocks.castleClearRadius" must be a whole number 1 or above.`);
+      }
+    }
+  }
+  if (map.randomRiver !== undefined) {
+    const rv = map.randomRiver;
+    if (!rv || typeof rv !== 'object' || Array.isArray(rv)) {
+      out.push(`${where}: "randomRiver" must be an object with a whole number "bridges" >= 1.`);
+    } else {
+      if (!Number.isInteger(rv.bridges) || rv.bridges < 1) out.push(`${where}: "randomRiver.bridges" must be a whole number 1 or above.`);
+      if (rv.bankWidth !== undefined && (!Number.isInteger(rv.bankWidth) || rv.bankWidth < 0 || rv.bankWidth > 3)) {
+        out.push(`${where}: "randomRiver.bankWidth" must be a whole number from 0 to 3.`);
+      }
+    }
+  }
   return out;
 }

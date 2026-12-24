@@ -86,6 +86,9 @@ describe('scenario discovery and validation', () => {
       description: expect.any(String),
       maps: [
         { id: 'rocky-pass' },
+        { id: 'courtyard-clash' },
+        { id: 'shattered-quarry' },
+        { id: 'floodplain-crossing' },
         { id: 'drowned-woods' },
         { id: 'three-crowns' },
         { id: 'four-crossroads' },
@@ -330,6 +333,9 @@ describe('merge precedence, key-order stability and isolation', () => {
     expect(scenarioTheme('stronghold-trial').towers?.archer).toBe('square-watchtower');
     expect(scenarioMetaFor('stronghold-trial').maps).toEqual([
       { id: 'rocky-pass' },
+      { id: 'courtyard-clash' },
+      { id: 'shattered-quarry' },
+      { id: 'floodplain-crossing' },
       { id: 'drowned-woods' },
       { id: 'three-crowns' },
       { id: 'four-crossroads' },
