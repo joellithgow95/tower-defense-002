@@ -4,7 +4,10 @@
   "name": "Garrison Outpost (Local Spawning Experiment)",
   "description": "Spawners deploy troops from their own exits and sustain persistent on-map defenders that intercept nearby foes in 1v1 melee combat.",
   "maps": [
-    "rocky-pass"
+    "rocky-pass",
+    "drowned-woods",
+    "three-crowns",
+    "four-crossroads"
   ],
   "content": {
     "troops": {
@@ -17,10 +20,10 @@
       "use": ["wisp", "mire"]
     },
     "terrain": {
-      "use": ["ground", "rock"]
+      "use": ["ground", "rock", "shallows", "deep", "causeway", "tree"]
     },
     "machines": {
-      "use": []
+      "use": ["sluice"]
     }
   },
   "mechanics": {

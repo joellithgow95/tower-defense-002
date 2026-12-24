@@ -4,7 +4,10 @@
   "name": "Avatar Breach (Embodiment + Fire + Garrisons)",
   "description": "Switch between overhead spirit mode and a close third-person embodied avatar to fight troops, rally garrison defenders behind your charge, and ignite wooden mazes.",
   "maps": [
-    "rocky-pass"
+    "rocky-pass",
+    "drowned-woods",
+    "three-crowns",
+    "four-crossroads"
   ],
   "content": {
     "troops": {
@@ -51,10 +54,10 @@
       }
     },
     "terrain": {
-      "use": ["ground", "rock"]
+      "use": ["ground", "rock", "shallows", "deep", "causeway", "tree"]
     },
     "machines": {
-      "use": []
+      "use": ["sluice"]
     }
   },
   "mechanics": {

@@ -2,9 +2,12 @@
   "version": 1,
   "id": "stronghold-trial",
   "name": "Stronghold Trial",
-  "description": "A fortified duel on Rocky Pass with deeper starting reserves, heavier archers, and a Watchtower that targets the strongest enemy.",
+  "description": "Fortified matches with deeper starting reserves, heavier archers, and a Watchtower that targets the strongest enemy.",
   "maps": [
-    { "id": "rocky-pass", "modes": ["duel"] }
+    "rocky-pass",
+    "drowned-woods",
+    "three-crowns",
+    "four-crossroads"
   ],
   "content": {
     "troops": {
@@ -42,10 +45,10 @@
       }
     },
     "terrain": {
-      "use": ["ground", "rock"]
+      "use": ["ground", "rock", "shallows", "deep", "causeway", "tree"]
     },
     "machines": {
-      "use": []
+      "use": ["sluice"]
     }
   },
   "rules": {

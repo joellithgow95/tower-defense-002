@@ -84,14 +84,20 @@ describe('scenario discovery and validation', () => {
       version: 1,
       name: 'Stronghold Trial',
       description: expect.any(String),
-      maps: [{ id: 'rocky-pass', modes: ['duel'] }],
+      maps: [
+        { id: 'rocky-pass' },
+        { id: 'drowned-woods' },
+        { id: 'three-crowns' },
+        { id: 'four-crossroads' },
+      ],
       mechanics: { objective: { kind: 'elimination' } },
     });
-    expect(scenarioChoices('stronghold-trial')).toEqual([{ map: 'rocky-pass', mode: 'duel' }]);
+    expect(scenarioChoices('stronghold-trial')).toHaveLength(choices.length);
     expect(scenarioDefaultChoice('stronghold-trial')).toEqual({ map: 'rocky-pass', mode: 'duel' });
     expect(scenarioSupports('stronghold-trial', 'rocky-pass', 'duel')).toBe(true);
+    expect(scenarioSupports('stronghold-trial', 'drowned-woods', 'duel')).toBe(true);
+    expect(scenarioSupports('stronghold-trial', 'four-crossroads', 'twoVsTwo')).toBe(true);
     expect(scenarioSupports('stronghold-trial', 'rocky-pass', 'ffa')).toBe(false);
-    expect(scenarioSupports('stronghold-trial', 'drowned-woods', 'duel')).toBe(false);
     expect(scenarioDefaultChoice('default')).toEqual(defaultChoice);
     expect(scenarioChoices('default')).toHaveLength(choices.length);
   });
@@ -164,8 +170,8 @@ describe('stronghold-trial fixture pack', () => {
     });
     expect(cfg.content.spirits.wisp.kit).toEqual(['archer', 'stronghold_watchtower', 'barracks']);
     expect(cfg.content.spirits.mire.kit).toEqual(['archer', 'stronghold_watchtower', 'knight_hall']);
-    expect(Object.keys(cfg.content.terrain)).toEqual(['ground', 'rock']);
-    expect(Object.keys(cfg.content.machines)).toEqual([]);
+    expect(Object.keys(cfg.content.terrain)).toEqual(['ground', 'rock', 'shallows', 'deep', 'causeway', 'tree']);
+    expect(Object.keys(cfg.content.machines)).toEqual(['sluice']);
   });
 
   it('uses stronghold_watchtower strongest targeting in combat and replays a deterministic bot match', () => {
@@ -195,8 +201,8 @@ describe('stronghold-trial fixture pack', () => {
     expect(fingerprint(runReplay(replay))).toBe(fingerprint(match.state));
   });
 
-  it('rejects maps or modes outside the scenario manifest', () => {
-    expect(() => configForScenario('stronghold-trial', { map: 'drowned-woods', mode: 'duel' })).toThrow('does not include map "drowned-woods"');
+  it('rejects unknown maps, unsupported modes, or unknown scenarios', () => {
+    expect(() => configForScenario('stronghold-trial', { map: 'missing-map', mode: 'duel' })).toThrow('no map called "missing-map"');
     expect(() => configForScenario('stronghold-trial', { map: 'rocky-pass', mode: 'ffa' })).toThrow('can\'t play "rocky-pass" as "ffa"');
     expect(() => configForScenario('unknown-scenario', defaultChoice)).toThrow('no scenario called "unknown-scenario"');
   });
@@ -322,7 +328,12 @@ describe('merge precedence, key-order stability and isolation', () => {
     expect(second.teams).toEqual([0, 1]);
     expect(second.scenario).toEqual({ id: 'stronghold-trial', version: 1 });
     expect(scenarioTheme('stronghold-trial').towers?.archer).toBe('square-watchtower');
-    expect(scenarioMetaFor('stronghold-trial').maps).toEqual([{ id: 'rocky-pass', modes: ['duel'] }]);
+    expect(scenarioMetaFor('stronghold-trial').maps).toEqual([
+      { id: 'rocky-pass' },
+      { id: 'drowned-woods' },
+      { id: 'three-crowns' },
+      { id: 'four-crossroads' },
+    ]);
     expect(gameRules.startingGold).toBe(60);
     expect(content.towers.archer.cost).toBe(20);
     expect(content.spirits.wisp.kit).toEqual(['archer', 'barracks']);
