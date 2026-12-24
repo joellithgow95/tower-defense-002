@@ -227,11 +227,37 @@ function cleanAction(a: Action, player: number): Action | null {
     return x === null || y === null ? null : { type: 'spirit-move', player, x: Math.sign(x), y: Math.sign(y) };
   }
   if (a.type === 'spirit-mode') {
-    return a.mode === 'walk' || a.mode === 'cursor' ? { type: 'spirit-mode', player, mode: a.mode } : null;
+    return a.mode === 'walk' || a.mode === 'cursor' || a.mode === 'embodied'
+      ? { type: 'spirit-mode', player, mode: a.mode }
+      : null;
   }
   if (a.type === 'hold') {
     const x = int(a.x), y = int(a.y), way = int(a.way);
     return x === null || y === null || way === null ? null : { type: 'hold', player, x, y, way: Math.sign(way) };
+  }
+  if (a.type === 'avatar-attack') {
+    return { type: 'avatar-attack', player };
+  }
+  if (a.type === 'avatar-ability') {
+    if (a.x === undefined && a.y === undefined) return { type: 'avatar-ability', player };
+    const x = int(a.x), y = int(a.y);
+    return x === null || y === null ? null : { type: 'avatar-ability', player, x, y };
+  }
+  if (a.type === 'garrison-order') {
+    if (a.order !== 'defend' && a.order !== 'rally' && a.order !== 'assault') return null;
+    const out: Extract<Action, { type: 'garrison-order' }> = { type: 'garrison-order', player, order: a.order };
+    if (a.x !== undefined || a.y !== undefined) {
+      const x = int(a.x), y = int(a.y);
+      if (x === null || y === null) return null;
+      out.x = x;
+      out.y = y;
+    }
+    if (a.target !== undefined) {
+      const target = int(a.target);
+      if (target === null) return null;
+      out.target = target;
+    }
+    return out;
   }
   return null;
 }

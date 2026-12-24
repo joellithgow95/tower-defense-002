@@ -33,6 +33,7 @@
       "localDefenders": true,
       "localCapacity": 3,
       "guardRadius": 2500,
+      "rallyRadius": 4000,
       "meleeDamage": 2,
       "meleeTicks": 30,
       "consumeCapacityWhileDeployed": true
