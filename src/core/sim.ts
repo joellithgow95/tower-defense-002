@@ -59,7 +59,7 @@ export function createMatch(cfg: Config): State {
   // Every spirit starts standing on its castle, walking. Fixed key order, so fingerprints match.
   const ids = spirits ?? defaultSpirits(teams.length);
   s.spirits = bases.map((cell, p): Spirit => ({ id: ids[p], mode: 'walk', x: (cell % width) * CELL, y: Math.floor(cell / width) * CELL, dx: 0, dy: 0, wispCell: cell, hold: null }));
-  for (const t of map.startingTowers) addTower(s, content, t.id, t.player, t.y * width + t.x);
+  for (const t of map.startingTowers) addTower(s, cfg, t.id, t.player, t.y * width + t.x);
   return s;
 }
 
@@ -76,9 +76,12 @@ export function garrisonRoom(s: State, cfg: Config, player: Player, troop: strin
   return room;
 }
 
-function addTower(s: State, content: Config['content'], id: string, player: Player, cell: number) {
-  const def = content.towers[id];
-  s.towers.push({ uid: s.nextUid++, id, player, cell, demolish: 0, timer: def.kind === 'shooter' ? def.fireTicks : def.spawnTicks });
+function addTower(s: State, cfg: Config, id: string, player: Player, cell: number) {
+  const def = cfg.content.towers[id];
+  const tower: Tower = { uid: s.nextUid++, id, player, cell, demolish: 0, timer: def.kind === 'shooter' ? def.fireTicks : def.spawnTicks };
+  // Keep Tower keys identical to legacy state when the opt-in fire mechanic is inactive.
+  if (cfg.fire && def.health !== undefined) tower.hp = def.health;
+  s.towers.push(tower);
 }
 
 /** Cells apart, counting a diagonal step as one: a square ring around a cell. */
@@ -284,7 +287,7 @@ function apply(s: State, cfg: Config, a: Action, events: GameEvent[]) {
     // The wisp builds anywhere on your land; the walking body only within its reach.
     if (spirit.mode === 'walk' && !inReach(s, cfg, a.player, cell)) return refuse('out-of-reach');
     s.gold[a.player] -= cfg.content.towers[a.tower].cost;
-    addTower(s, cfg.content, a.tower, a.player, cell);
+    addTower(s, cfg, a.tower, a.player, cell);
     // The build says where, so the wisp's every move need not be sent: it is seen where it built.
     if (spirit.mode === 'cursor') spirit.wispCell = cell;
     return;
@@ -508,6 +511,101 @@ function knockOut(s: State, p: Player, events: GameEvent[]) {
   events.push({ type: 'knocked-out', player: p });
 }
 
+/** Combustible wood buildings can catch fire and spread flames orthogonally; stone acts as a firebreak. */
+const isCombustible = (cfg: Config, tower: Tower) => cfg.content.towers[tower.id].material === 'wood';
+
+/**
+ * Deterministic fire progression for scenarios that opt into `cfg.fire`.
+ * Runs after building demolish and tower actions and before routing, so any collapsed building
+ * immediately reopens routes on the same tick.
+ *
+ * Policy:
+ * - No gold refund to the owner and no enemy bounty when fire destroys a building.
+ * - A burning building being sold still burns; if fire destroys it before `demolish` finishes, no refund is paid.
+ * - Destroyed spawners trim excess castle garrison to the remaining `garrisonRoom`.
+ */
+function runFire(s: State, cfg: Config, events: GameEvent[]) {
+  const fireCfg = cfg.fire;
+  if (!fireCfg) return;
+
+  // Snapshot towers already burning at tick start so newly ignited or spread targets
+  // begin counting down on the next tick and fire never chains multiple hops in one tick.
+  const burningNow = s.towers.filter((t) => t.fire?.phase === 'burning');
+  const towerByCell = new Map<number, Tower>();
+  for (const t of s.towers) towerByCell.set(t.cell, t);
+
+  // 1. Telegraph progression.
+  for (const t of s.towers) {
+    if (t.fire?.phase !== 'telegraph') continue;
+    if (--t.fire.timer <= 0) {
+      t.fire = { phase: 'burning', timer: 0, spreadTimer: fireCfg.spreadTicks, burnTimer: fireCfg.burnTickInterval };
+      events.push({ type: 'fire', kind: 'ignite', uid: t.uid, cell: t.cell });
+    }
+  }
+
+  // 2. Burning progression: orthogonal spread pulses (N, E, S, W only) and burn damage.
+  const spreadTargets = new Set<Tower>();
+  for (const t of burningNow) {
+    const f = t.fire;
+    if (!f) continue;
+    if (--f.spreadTimer <= 0) {
+      f.spreadTimer = fireCfg.spreadTicks;
+      for (const nCell of neighbours(s, t.cell)) {
+        const nb = towerByCell.get(nCell);
+        if (!nb || nb.fire || nb.demolish > 0 || !alive(s, nb.player) || !isCombustible(cfg, nb)) continue;
+        spreadTargets.add(nb);
+      }
+    }
+    if (--f.burnTimer <= 0) {
+      f.burnTimer = fireCfg.burnTickInterval;
+      if (t.hp !== undefined) t.hp -= fireCfg.burnDamage;
+    }
+  }
+
+  // 3. Apply queued spread ignitions in deterministic uid order (simultaneous convergence ignites once).
+  if (spreadTargets.size > 0) {
+    const ordered = [...spreadTargets].sort((a, b) => a.uid - b.uid);
+    for (const target of ordered) {
+      target.fire = { phase: 'burning', timer: 0, spreadTimer: fireCfg.spreadTicks, burnTimer: fireCfg.burnTickInterval };
+      events.push({ type: 'fire', kind: 'spread', uid: target.uid, cell: target.cell });
+    }
+  }
+
+  // 4. Remove buildings reduced to 0 HP or below, trimming excess garrison for destroyed spawners.
+  const destroyed: Tower[] = [];
+  for (const t of s.towers) {
+    if (t.hp !== undefined && t.hp <= 0) destroyed.push(t);
+  }
+  if (destroyed.length > 0) {
+    const gone = new Set(destroyed.map((t) => t.uid));
+    s.towers = s.towers.filter((t) => !gone.has(t.uid));
+    for (const t of destroyed) {
+      const def = cfg.content.towers[t.id];
+      if (def.kind === 'spawner') {
+        s.garrison[t.player][def.troop] = Math.min(s.garrison[t.player][def.troop], garrisonRoom(s, cfg, t.player, def.troop));
+      }
+      events.push({ type: 'fire', kind: 'destroyed', uid: t.uid, cell: t.cell, player: t.player });
+    }
+  }
+
+  // 5. Periodic telegraphed ignition when no building is currently telegraphed or burning.
+  if (
+    s.tick >= fireCfg.ignitionTick &&
+    (s.tick - fireCfg.ignitionTick) % fireCfg.ignitionIntervalTicks === 0 &&
+    !s.towers.some((t) => t.fire !== undefined)
+  ) {
+    const candidates = s.towers
+      .filter((t) => t.demolish === 0 && alive(s, t.player) && isCombustible(cfg, t))
+      .sort((a, b) => a.uid - b.uid);
+    if (candidates.length > 0) {
+      const cycle = Math.floor((s.tick - fireCfg.ignitionTick) / fireCfg.ignitionIntervalTicks);
+      const chosen = candidates[cycle % candidates.length];
+      chosen.fire = { phase: 'telegraph', timer: fireCfg.telegraphTicks, spreadTimer: 0, burnTimer: 0 };
+      events.push({ type: 'fire', kind: 'telegraph', uid: chosen.uid, cell: chosen.cell });
+    }
+  }
+}
+
 /** Advance one tick. Mutates `s` and returns what happened, for drawing and sound. */
 export function step(s: State, cfg: Config, actions: Action[] = []): GameEvent[] {
   const events: GameEvent[] = [];
@@ -531,6 +629,8 @@ export function step(s: State, cfg: Config, actions: Action[] = []): GameEvent[]
     }
   }
   s.towers = s.towers.filter((t) => !sold.has(t.uid));
+
+  if (cfg.fire) runFire(s, cfg, events);
 
   moveSpirits(s, cfg);
   // After the bodies move (so reach is current) and before routes are found (so a change re-routes everyone this tick).

@@ -6,10 +6,11 @@ export type Player = number;
 
 export interface TroopDef { label: string; health: number; /** thousandths of a cell per second */ speed: number; damage: number; bounty: number }
 export type TargetingStrategy = 'nearest' | 'strongest';
+export type BuildingMaterial = 'wood' | 'stone';
 export type TowerDef =
-  | { label: string; kind: 'shooter'; cost: number; /** thousandths of a cell */ range: number; fireTicks: number; damage: number; /** Nearest if omitted; strongest means highest remaining health. */ targeting?: TargetingStrategy }
+  | { label: string; kind: 'shooter'; cost: number; /** thousandths of a cell */ range: number; fireTicks: number; damage: number; /** Nearest if omitted; strongest means highest remaining health. */ targeting?: TargetingStrategy; material?: BuildingMaterial; /** Whole-number building durability when fire or damage mechanics are enabled. */ health?: number }
   /** A spawner trains its troop into your castle's garrison. Each one makes room for `garrison` more of that troop. */
-  | { label: string; kind: 'spawner'; cost: number; troop: string; spawnTicks: number; garrison: number };
+  | { label: string; kind: 'spawner'; cost: number; troop: string; spawnTicks: number; garrison: number; material?: BuildingMaterial; /** Whole-number building durability when fire or damage mechanics are enabled. */ health?: number };
 export interface Rules {
   startingGold: number; goldPerIncome: number; incomeTicks: number; baseHealth: number; refundPercent: number; demolishTicks: number;
   /** You may build this many cells (diagonals count) from your castle or one of your standing buildings. */
@@ -121,11 +122,27 @@ export interface ScenarioThemeOverrides {
   troops?: Record<string, string>;
   spirits?: Record<string, string>;
 }
+/** Deterministic parameters for the opt-in spreading fire mechanic (all whole numbers). */
+export interface FireMechanicConfig {
+  /** First tick a telegraphed ignition starts. */
+  ignitionTick: number;
+  /** Ticks between periodic ignitions when no telegraph or active fire is burning. */
+  ignitionIntervalTicks: number;
+  /** Warning ticks before a telegraphed building catches fire. */
+  telegraphTicks: number;
+  /** Ticks between orthogonal fire spread pulses from a burning building. */
+  spreadTicks: number;
+  /** Ticks between burn damage pulses on a burning building. */
+  burnTickInterval: number;
+  /** Whole-number HP damage dealt per burn interval. */
+  burnDamage: number;
+}
 /** Validated parameters for registered deterministic scenario mechanics. */
 export interface ScenarioMechanics {
   objective?: Objective;
+  fire?: FireMechanicConfig;
 }
-export interface Config { map: MapDef; rules: Rules; content: Content; teams: number[]; spirits?: string[]; objective?: Objective; scenario?: ScenarioRef }
+export interface Config { map: MapDef; rules: Rules; content: Content; teams: number[]; spirits?: string[]; objective?: Objective; fire?: FireMechanicConfig; scenario?: ScenarioRef }
 
 export type Action =
   | { type: 'build'; player: Player; tower: string; x: number; y: number }
@@ -159,7 +176,14 @@ export interface Spirit {
  */
 export interface Machine { turn: number; open: boolean; settle: number }
 
-export interface Tower { uid: number; id: string; player: Player; cell: number; timer: number; /** 0 = standing */ demolish: number }
+/** Flat deterministic fire state on a tower when the opt-in fire mechanic is active. */
+export interface TowerFireState {
+  phase: 'telegraph' | 'burning';
+  timer: number;
+  spreadTimer: number;
+  burnTimer: number;
+}
+export interface Tower { uid: number; id: string; player: Player; cell: number; timer: number; /** 0 = standing */ demolish: number; hp?: number; fire?: TowerFireState }
 /** A troop is always on the edge from one cell to a neighbour; progress runs 0..CELL. */
 export interface Troop { uid: number; id: string; player: Player; /** whose castle it is marching on */ target: Player; hp: number; from: number; to: number; progress: number }
 /** A launched troop still waiting its turn to march out of the castle. */
@@ -182,7 +206,11 @@ export type GameEvent =
   /** A machine changed state: its cells have just changed. */
   | { type: 'machine'; machine: number; open: boolean }
   /** A cell changed kind (an index into content/terrain.json). */
-  | { type: 'terrain'; cell: number; kind: number };
+  | { type: 'terrain'; cell: number; kind: number }
+  /** A building telegraphed an ignition, caught fire, or caught spread fire. */
+  | { type: 'fire'; kind: 'telegraph' | 'ignite' | 'spread'; uid: number; cell: number }
+  /** A burning building collapsed from fire damage. */
+  | { type: 'fire'; kind: 'destroyed'; uid: number; cell: number; player: Player };
 
 /** Everything per player is an array indexed by player number. */
 export interface State {

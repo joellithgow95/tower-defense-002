@@ -89,6 +89,7 @@ Scenario packs are pure data. They may never supply arbitrary executable scripts
 Currently registered mechanics:
 
 - **`objective`**: `{ "kind": "elimination" }` (see [Match objectives](objectives.md)).
+- **`fire`**: `{ "ignitionTick", "ignitionIntervalTicks", "telegraphTicks", "spreadTicks", "burnTickInterval", "burnDamage" }` — opt-in telegraphed ignition, orthogonal fire spread across `wood` buildings, and burn damage (see [Woodland Siege](woodland-siege.md)).
 
 Any unknown mechanic ID fails validation during `npm run check`.
 

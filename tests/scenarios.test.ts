@@ -396,7 +396,7 @@ describe('strict manifest validation', () => {
     ['out-of-bounds troop speed', minimalManifest({
       content: { ...minimalManifest().content, troops: { use: ['soldier'], overrides: { soldier: { speed: 60000 } } } },
     }), 'speed must be a whole number from 10 to 10000'],
-    ['unknown mechanic', minimalManifest({ mechanics: { fire: { spreadTicks: 60 } } }), 'unknown mechanic "fire"'],
+    ['unknown mechanic', minimalManifest({ mechanics: { weather: { wind: 5 } } }), 'unknown mechanic "weather"'],
     ['arbitrary script mechanic', minimalManifest({ mechanics: { script: 'return 1' } }), 'unknown mechanic "script"'],
     ['invalid objective mechanic kind', minimalManifest({ mechanics: { objective: { kind: 'king-of-the-hill' } } }), 'must be "elimination"'],
     ['invalid theme section', minimalManifest({ theme: { terrain: { ground: 'grass' } } }), 'unknown field or id "terrain"'],

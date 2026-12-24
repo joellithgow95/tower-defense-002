@@ -5,7 +5,7 @@ import type { Config, GameEvent, Player, State } from '../core/types';
 
 /** A player this screen controls, and where its wisp is pointing (null while walking or idle). */
 export type LocalSpirit = { player: Player; wisp: { x: number; y: number } | null };
-import { PLAYER_COLORS, type ModelTheme, defaultModelTheme, castleModel, rockModel, shallowFoundationModel, sluiceLeaf, sluiceWheel, spiritModel, terrainModel, towerModel, troopModel } from './models';
+import { PLAYER_COLORS, type ModelTheme, defaultModelTheme, castleModel, rockModel, shallowFoundationModel, sluiceLeaf, sluiceWheel, spiritModel, terrainModel, towerFireOverlay, towerModel, troopModel } from './models';
 
 export function createView(canvas: HTMLCanvasElement, initialTheme: ModelTheme = defaultModelTheme) {
   let theme: ModelTheme = initialTheme;
@@ -24,7 +24,7 @@ export function createView(canvas: HTMLCanvasElement, initialTheme: ModelTheme =
 
   let board = new THREE.Group();
   scene.add(board);
-  const towers = new Map<number, { model: THREE.Group; ruined: boolean }>();
+  const towers = new Map<number, { model: THREE.Group; ruined: boolean; fire: ReturnType<typeof towerFireOverlay> }>();
   const troops = new Map<number, { model: THREE.Group; bar: THREE.Mesh }>();
   let effects: { mesh: THREE.Mesh; age: number; life: number; update: (p: number) => void }[] = [];
   let size = { width: 1, height: 1 };
@@ -164,6 +164,7 @@ export function createView(canvas: HTMLCanvasElement, initialTheme: ModelTheme =
   }
   const arrowGeometry = new THREE.BoxGeometry(0.06, 0.06, 0.3);
   const puffGeometry = new THREE.DodecahedronGeometry(0.2, 0);
+  const scorchGeometry = new THREE.CircleGeometry(0.45, 10);
 
   function show(events: GameEvent[]) {
     for (const e of events) {
@@ -176,6 +177,23 @@ export function createView(canvas: HTMLCanvasElement, initialTheme: ModelTheme =
         const mesh = new THREE.Mesh(puffGeometry, new THREE.MeshBasicMaterial({ color: PLAYER_COLORS[e.player], transparent: true }));
         mesh.position.set(worldX(e.x / CELL), 0.3, worldZ(e.y / CELL));
         addEffect(mesh, 0.35, (p) => { mesh.scale.setScalar(1 + p * 1.5); (mesh.material as THREE.MeshBasicMaterial).opacity = 1 - p; });
+      } else if (e.type === 'fire' && e.kind === 'destroyed') {
+        const scorch = new THREE.Mesh(scorchGeometry, new THREE.MeshBasicMaterial({ color: 0x2b2623, transparent: true, opacity: 0.75, depthWrite: false }));
+        place(scorch, e.cell);
+        scorch.rotation.x = -Math.PI / 2;
+        scorch.position.y = 0.05;
+        addEffect(scorch, 0.75, (p) => {
+          scorch.scale.setScalar(1 + p * 0.4);
+          (scorch.material as THREE.MeshBasicMaterial).opacity = 0.75 * (1 - p);
+        });
+        const embers = new THREE.Mesh(puffGeometry, new THREE.MeshBasicMaterial({ color: 0xff6b2b, transparent: true }));
+        place(embers, e.cell);
+        embers.position.y = 0.45;
+        addEffect(embers, 0.5, (p) => {
+          embers.position.y = 0.45 + p * 0.85;
+          embers.scale.setScalar(1.1 + p * 1.4);
+          (embers.material as THREE.MeshBasicMaterial).opacity = 1 - p;
+        });
       }
     }
   }
@@ -264,6 +282,7 @@ export function createView(canvas: HTMLCanvasElement, initialTheme: ModelTheme =
     const liveTowers = new Set(state.towers.map((t) => t.uid));
     for (const [uid, v] of towers) if (!liveTowers.has(uid)) { board.remove(v.model); towers.delete(uid); }
     const terrainKinds = Object.keys(cfg.content.terrain);
+    const now = performance.now();
     for (const t of state.towers) {
       let v = towers.get(t.uid);
       const ruined = !alive(state, t.player);
@@ -274,12 +293,26 @@ export function createView(canvas: HTMLCanvasElement, initialTheme: ModelTheme =
           // Keep the footing attached to the model through sale and ruin.
           model.add(shallowFoundationModel());
         }
-        towers.set(t.uid, (v = { model, ruined }));
+        const fire = towerFireOverlay();
+        model.add(fire.group);
+        towers.set(t.uid, (v = { model, ruined, fire }));
         place(v.model, t.cell);
         board.add(v.model);
       }
       // A tower being sold sinks into the ground.
       if (!ruined) v.model.scale.y = t.demolish ? 0.25 + (0.75 * t.demolish) / cfg.rules.demolishTicks : 1;
+      const phase = t.fire?.phase;
+      v.fire.telegraph.visible = phase === 'telegraph';
+      v.fire.burning.visible = phase === 'burning';
+      if (phase === 'telegraph') {
+        const pulse = 0.92 + Math.sin(now / 120 + t.uid) * 0.14;
+        v.fire.telegraph.scale.set(pulse, 1, pulse);
+      } else if (phase === 'burning') {
+        const flickerY = 0.88 + Math.sin(now / 55 + t.uid * 1.7) * 0.24;
+        const flickerXZ = 0.92 + Math.cos(now / 70 + t.uid) * 0.12;
+        v.fire.flames.scale.set(flickerXZ, flickerY, flickerXZ);
+        v.fire.flames.rotation.y = (now / 400 + t.uid) % (Math.PI * 2);
+      }
     }
     const liveTroops = new Set(state.troops.map((t) => t.uid));
     for (const [uid, v] of troops) if (!liveTroops.has(uid)) { board.remove(v.model); troops.delete(uid); }
