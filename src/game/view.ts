@@ -1,6 +1,6 @@
 /** Draws a match. It only reads the state; it never changes the game. */
 import * as THREE from 'three';
-import { CELL, alive, inTerritory, nearEnemyCastle, players, troopHealth, troopPosition } from '../core/sim';
+import { CELL, alive, avatarAttackTarget, avatarIgniteTarget, inTerritory, nearEnemyCastle, players, troopHealth, troopPosition } from '../core/sim';
 import type { Config, GameEvent, Player, State } from '../core/types';
 
 /** A player this screen controls, and where its wisp is pointing (null while walking or idle). */
@@ -30,11 +30,28 @@ export function createView(canvas: HTMLCanvasElement, initialTheme: ModelTheme =
   let size = { width: 1, height: 1 };
   let spirits: { walk: THREE.Group; cursor: THREE.Group; reach: THREE.Mesh }[] = [];
   let avatars: { active: THREE.Group; suspended: THREE.Group; bar: THREE.Mesh; attackRange: THREE.Mesh }[] = [];
+  let avatarAnim: { swingAge: number; swingAngle: number; lungeX: number; lungeZ: number; castAge: number }[] = [];
+  let lastAvatarPos: { x: number; z: number }[] = [];
+  const hitFlash = new Map<number, number>();
   const reachGeometry = new THREE.RingGeometry(0.95, 1, 48);
   const avatarBarGeometry = new THREE.BoxGeometry(0.65, 0.08, 0.08);
   const troopRingGeometry = new THREE.RingGeometry(0.24, 0.34, 20);
   const defendRingMaterial = new THREE.MeshBasicMaterial({ color: 0x6ec6ff, transparent: true, opacity: 0.75, depthWrite: false });
   const rallyRingMaterial = new THREE.MeshBasicMaterial({ color: 0xffb703, transparent: true, opacity: 0.85, depthWrite: false });
+  const strikeTargetRing = new THREE.Mesh(
+    new THREE.RingGeometry(0.36, 0.5, 24),
+    new THREE.MeshBasicMaterial({ color: 0xff595e, transparent: true, opacity: 0.92, side: THREE.DoubleSide, depthWrite: false }),
+  );
+  strikeTargetRing.rotation.x = -Math.PI / 2;
+  strikeTargetRing.visible = false;
+  scene.add(strikeTargetRing);
+  const igniteTargetRing = new THREE.Mesh(
+    new THREE.RingGeometry(0.48, 0.62, 6),
+    new THREE.MeshBasicMaterial({ color: 0xff8c2b, transparent: true, opacity: 0.92, side: THREE.DoubleSide, depthWrite: false }),
+  );
+  igniteTargetRing.rotation.x = -Math.PI / 2;
+  igniteTargetRing.visible = false;
+  scene.add(igniteTargetRing);
   const overheadPos = new THREE.Vector3();
   const overheadLook = new THREE.Vector3(0, 0, 0);
   const cameraLook = new THREE.Vector3(0, 0, 0);
@@ -183,6 +200,11 @@ export function createView(canvas: HTMLCanvasElement, initialTheme: ModelTheme =
           return { active, suspended, bar, attackRange };
         })
       : [];
+    avatarAnim = state.spirits.map(() => ({ swingAge: 1, swingAngle: 0, lungeX: 0, lungeZ: 0, castAge: 1 }));
+    lastAvatarPos = state.spirits.map((sp) => ({ x: worldX((sp.avatar?.x ?? sp.x) / CELL), z: worldZ((sp.avatar?.y ?? sp.y) / CELL) }));
+    hitFlash.clear();
+    strikeTargetRing.visible = false;
+    igniteTargetRing.visible = false;
     frame();
   }
 
@@ -194,7 +216,7 @@ export function createView(canvas: HTMLCanvasElement, initialTheme: ModelTheme =
   const puffGeometry = new THREE.DodecahedronGeometry(0.2, 0);
   const scorchGeometry = new THREE.CircleGeometry(0.45, 10);
   const meleeSparkGeometry = new THREE.OctahedronGeometry(0.11, 0);
-  const avatarSlashGeometry = new THREE.RingGeometry(0.18, 0.44, 14);
+  const avatarSlashArcGeometry = new THREE.RingGeometry(0.24, 0.74, 16, 1, -0.95, 1.9);
   const avatarRingGeometry = new THREE.RingGeometry(0.32, 0.48, 24);
 
   function show(events: GameEvent[]) {
@@ -235,15 +257,74 @@ export function createView(canvas: HTMLCanvasElement, initialTheme: ModelTheme =
           (embers.material as THREE.MeshBasicMaterial).opacity = 1 - p;
         });
       } else if (e.type === 'avatar-attack') {
-        const slash = new THREE.Mesh(avatarSlashGeometry, new THREE.MeshBasicMaterial({ color: 0xfff3b0, transparent: true, side: THREE.DoubleSide, depthWrite: false }));
-        slash.position.set(worldX(e.x / CELL), 0.52, worldZ(e.y / CELL));
+        const tx = worldX(e.x / CELL), tz = worldZ(e.y / CELL);
+        const from = lastAvatarPos[e.player] ?? { x: tx, z: tz };
+        const dx = tx - from.x, dz = tz - from.z;
+        const dist = Math.hypot(dx, dz) || 1;
+        const angle = Math.atan2(-dx, -dz);
+        const anim = avatarAnim[e.player];
+        if (anim) {
+          anim.swingAge = 0;
+          anim.swingAngle = angle;
+          anim.lungeX = (dx / dist) * 0.28;
+          anim.lungeZ = (dz / dist) * 0.28;
+        }
+        hitFlash.set(e.target, 0.18);
+        // Sweeping blade arc centered near the avatar aimed toward the struck enemy.
+        const slash = new THREE.Mesh(
+          avatarSlashArcGeometry,
+          new THREE.MeshBasicMaterial({ color: 0xfff3b0, transparent: true, side: THREE.DoubleSide, depthWrite: false }),
+        );
+        slash.position.set(from.x + (dx / dist) * 0.25, 0.58, from.z + (dz / dist) * 0.25);
+        slash.rotation.order = 'YXZ';
         slash.rotation.x = -Math.PI / 2;
+        const baseZ = Math.atan2(dx, dz) - Math.PI / 2;
         addEffect(slash, 0.22, (p) => {
-          slash.scale.setScalar(0.8 + p * 1.1);
-          slash.rotation.z = p * Math.PI * 1.5;
-          (slash.material as THREE.MeshBasicMaterial).opacity = 1 - p;
+          slash.scale.setScalar(0.85 + p * 0.85);
+          slash.rotation.z = baseZ - 0.8 + p * 1.6;
+          (slash.material as THREE.MeshBasicMaterial).opacity = 1 - p * p;
         });
+        // Bright impact ring + flying sparks at the enemy troop's position so hits read unmistakably.
+        const impact = new THREE.Mesh(
+          avatarRingGeometry,
+          new THREE.MeshBasicMaterial({ color: 0xff595e, transparent: true, side: THREE.DoubleSide, depthWrite: false }),
+        );
+        impact.position.set(tx, 0.48, tz);
+        impact.rotation.x = -Math.PI / 2;
+        addEffect(impact, 0.24, (p) => {
+          impact.scale.setScalar(0.6 + p * 1.4);
+          (impact.material as THREE.MeshBasicMaterial).opacity = 0.95 * (1 - p);
+        });
+        for (let i = 0; i < 3; i++) {
+          const spark = new THREE.Mesh(meleeSparkGeometry, new THREE.MeshBasicMaterial({ color: i === 0 ? 0xffffff : 0xffe066, transparent: true }));
+          const spread = (i - 1) * 0.65;
+          const sx = (dx / dist) * Math.cos(spread) - (dz / dist) * Math.sin(spread);
+          const sz = (dx / dist) * Math.sin(spread) + (dz / dist) * Math.cos(spread);
+          spark.position.set(tx, 0.5, tz);
+          addEffect(spark, 0.22, (p) => {
+            spark.position.set(tx + sx * p * 0.65, 0.5 + p * 0.45 - p * p * 0.35, tz + sz * p * 0.65);
+            spark.scale.setScalar(1.3 - p * 0.9);
+            (spark.material as THREE.MeshBasicMaterial).opacity = 1 - p;
+          });
+        }
       } else if (e.type === 'avatar-ability') {
+        const tx = worldX(e.cell % size.width), tz = worldZ(Math.floor(e.cell / size.width));
+        const from = lastAvatarPos[e.player];
+        const anim = avatarAnim[e.player];
+        if (anim && from) {
+          anim.castAge = 0;
+          anim.swingAngle = Math.atan2(-(tx - from.x), -(tz - from.z));
+        }
+        if (from) {
+          const bolt = new THREE.Mesh(meleeSparkGeometry, new THREE.MeshBasicMaterial({ color: 0xff6b2b, transparent: true }));
+          const start = new THREE.Vector3(from.x, 0.65, from.z);
+          const end = new THREE.Vector3(tx, 0.6, tz);
+          addEffect(bolt, 0.18, (p) => {
+            bolt.position.lerpVectors(start, end, p);
+            bolt.scale.setScalar(1.5 - p * 0.5);
+            (bolt.material as THREE.MeshBasicMaterial).opacity = 1 - p * 0.4;
+          });
+        }
         const burst = new THREE.Mesh(puffGeometry, new THREE.MeshBasicMaterial({ color: 0xff6b2b, transparent: true }));
         place(burst, e.cell);
         burst.position.y = 0.55;
@@ -357,8 +438,10 @@ export function createView(canvas: HTMLCanvasElement, initialTheme: ModelTheme =
     });
   }
 
-  /** Presentation-only embodied avatars: active champion, suspended resting body, HP bar and local attack range ring. */
-  function drawAvatars(state: State, cfg: Config, me: Player | null) {
+  /** Presentation-only embodied avatars: active champion, suspended resting body, HP bar, attack anims and target reticles. */
+  function drawAvatars(state: State, cfg: Config, seconds: number, me: Player | null) {
+    strikeTargetRing.visible = false;
+    igniteTargetRing.visible = false;
     if (!cfg.embodiment) return;
     const now = performance.now();
     state.spirits.forEach((sp, p) => {
@@ -367,9 +450,16 @@ export function createView(canvas: HTMLCanvasElement, initialTheme: ModelTheme =
       if (!v || !av) return;
       const standing = alive(state, p) && av.status !== 'dead';
       const ax = worldX(av.x / CELL), az = worldZ(av.y / CELL);
+      lastAvatarPos[p] = { x: ax, z: az };
       const base = state.bases[p];
       const onCastle = Math.abs(av.x - (base % state.width) * CELL) < CELL / 2 && Math.abs(av.y - Math.floor(base / state.width) * CELL) < CELL / 2;
       const baseY = onCastle ? 0.72 : 0;
+
+      const anim = avatarAnim[p];
+      if (anim) {
+        anim.swingAge = Math.min(1, anim.swingAge + seconds / 0.24);
+        anim.castAge = Math.min(1, anim.castAge + seconds / 0.28);
+      }
 
       const isActive = standing && av.status === 'active';
       const isSuspended = standing && av.status === 'suspended';
@@ -378,8 +468,24 @@ export function createView(canvas: HTMLCanvasElement, initialTheme: ModelTheme =
       if (isActive) {
         const moving = sp.mode === 'embodied' && (sp.dx !== 0 || sp.dy !== 0);
         const bob = moving ? Math.abs(Math.sin(now / 95 + p)) * 0.07 : 0;
-        v.active.position.set(ax, baseY + bob, az);
-        if (moving) v.active.rotation.y = Math.atan2(-sp.dx, -sp.dy);
+        const swing = anim && anim.swingAge < 1 ? Math.sin(anim.swingAge * Math.PI) : 0;
+        const cast = anim && anim.castAge < 1 ? Math.sin(anim.castAge * Math.PI) : 0;
+        v.active.position.set(
+          ax + (anim ? anim.lungeX * swing : 0),
+          baseY + bob + swing * 0.1 + cast * 0.12,
+          az + (anim ? anim.lungeZ * swing : 0),
+        );
+        if (anim && anim.swingAge < 1) {
+          // Sweep from wind-up to follow-through while facing the struck enemy.
+          v.active.rotation.y = anim.swingAngle + (anim.swingAge - 0.5) * 1.4;
+          v.active.rotation.x = -swing * 0.24;
+        } else if (anim && anim.castAge < 1) {
+          v.active.rotation.y = anim.swingAngle;
+          v.active.rotation.x = -cast * 0.16;
+        } else {
+          v.active.rotation.x = 0;
+          if (moving) v.active.rotation.y = Math.atan2(-sp.dx, -sp.dy);
+        }
       } else if (isSuspended) {
         v.suspended.position.set(ax, baseY, az);
       }
@@ -389,10 +495,32 @@ export function createView(canvas: HTMLCanvasElement, initialTheme: ModelTheme =
         v.bar.position.set(ax, baseY + (isActive ? 1.55 : 0.72), az);
         v.bar.scale.x = Math.max(0.01, Math.min(1, av.hp / cfg.embodiment!.maxHealth));
       }
-      v.attackRange.visible = isActive && me !== null && p === me;
-      if (v.attackRange.visible) {
+      const isLocalActive = isActive && me !== null && p === me;
+      v.attackRange.visible = isLocalActive;
+      if (isLocalActive) {
+        const strikeTarget = avatarAttackTarget(state, cfg, p);
+        const igniteTarget = avatarIgniteTarget(state, cfg, p);
+        const ringMat = v.attackRange.material as THREE.MeshBasicMaterial;
+        ringMat.color.setHex(strikeTarget && av.attackCooldown === 0 ? 0xff595e : PLAYER_COLORS[p]);
+        ringMat.opacity = av.attackCooldown > 0 ? 0.22 : strikeTarget ? 0.72 : 0.42;
         v.attackRange.position.set(ax, 0.06, az);
         v.attackRange.scale.setScalar(cfg.embodiment!.attackRange / 1000);
+        if (strikeTarget) {
+          const tp = troopPosition(state, strikeTarget);
+          const pulse = 1 + Math.sin(now / 90) * 0.12;
+          strikeTargetRing.visible = true;
+          strikeTargetRing.position.set(worldX(tp.x / CELL), 0.08, worldZ(tp.y / CELL));
+          strikeTargetRing.scale.setScalar(pulse);
+          (strikeTargetRing.material as THREE.MeshBasicMaterial).opacity = av.attackCooldown > 0 ? 0.35 : 0.92;
+        }
+        if (igniteTarget) {
+          const pulse = 1 + Math.sin(now / 110) * 0.1;
+          igniteTargetRing.visible = true;
+          place(igniteTargetRing, igniteTarget.cell);
+          igniteTargetRing.position.y = 0.09;
+          igniteTargetRing.scale.setScalar(pulse);
+          (igniteTargetRing.material as THREE.MeshBasicMaterial).opacity = av.abilityCooldown > 0 ? 0.35 : 0.92;
+        }
       }
     });
   }
@@ -423,7 +551,7 @@ export function createView(canvas: HTMLCanvasElement, initialTheme: ModelTheme =
     drawSluices(state, cfg);
     drawLand(state, cfg, me);
     drawSpirits(state, cfg, locals);
-    drawAvatars(state, cfg, me);
+    drawAvatars(state, cfg, seconds, me);
     updateCamera(state, cfg, seconds, me);
     const liveTowers = new Set(state.towers.map((t) => t.uid));
     for (const [uid, v] of towers) if (!liveTowers.has(uid)) { board.remove(v.model); towers.delete(uid); }
@@ -461,7 +589,12 @@ export function createView(canvas: HTMLCanvasElement, initialTheme: ModelTheme =
       }
     }
     const liveTroops = new Set(state.troops.map((t) => t.uid));
-    for (const [uid, v] of troops) if (!liveTroops.has(uid)) { board.remove(v.model); troops.delete(uid); }
+    for (const [uid, v] of troops) if (!liveTroops.has(uid)) { board.remove(v.model); troops.delete(uid); hitFlash.delete(uid); }
+    for (const [uid, remain] of hitFlash) {
+      const next = remain - seconds;
+      if (next <= 0) hitFlash.delete(uid);
+      else hitFlash.set(uid, next);
+    }
     for (const t of state.troops) {
       let v = troops.get(t.uid);
       if (!v) {
@@ -478,13 +611,16 @@ export function createView(canvas: HTMLCanvasElement, initialTheme: ModelTheme =
         troops.set(t.uid, (v = { model, bar, ring }));
       }
       const p = troopPosition(state, t);
-      const bob = Math.abs(Math.sin(now / 110 + t.uid)) * 0.05;
+      const flash = hitFlash.get(t.uid) ?? 0;
+      const bob = Math.abs(Math.sin(now / 110 + t.uid)) * 0.05 + (flash > 0 ? 0.12 : 0);
       v.model.position.set(worldX(p.x / CELL), bob, worldZ(p.y / CELL));
+      v.model.scale.setScalar(flash > 0 ? 1.55 : 1.35);
       v.model.rotation.y = Math.atan2((t.to % state.width) - (t.from % state.width), Math.floor(t.to / state.width) - Math.floor(t.from / state.width));
       v.bar.rotation.y = -v.model.rotation.y;
       const full = troopHealth(state, cfg, t.player, t.id);
       v.bar.scale.x = Math.min(1, t.hp / full);
-      v.bar.visible = t.hp < full;
+      v.bar.visible = t.hp < full || flash > 0;
+      (v.bar.material as THREE.MeshBasicMaterial).color.setHex(flash > 0 ? 0xff595e : 0x8dff70);
       if (t.role === 'defend') {
         v.ring.visible = true;
         v.ring.material = defendRingMaterial;

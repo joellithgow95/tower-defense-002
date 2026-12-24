@@ -710,8 +710,12 @@ function apply(s: State, cfg: Config, a: Action, events: GameEvent[]) {
     events.push({ type: 'launched', player: a.player, target: a.target, count });
   } else if (a.type === 'sell') {
     if (spirit.mode === 'embodied') return refuse('needs-spirit');
+    if (spirit.mode !== 'walk') return refuse('needs-walk');
+    if (spirit.hold) return refuse('holding');
     const tower = s.towers.find((t) => t.cell === a.y * s.width + a.x && t.player === a.player && t.demolish === 0);
     if (!tower) return refuse('nothing-to-sell');
+    if (!inReach(s, cfg, a.player, tower.cell)) return refuse('out-of-reach');
+    if (tower.fire?.phase === 'burning') return refuse('burning');
     tower.demolish = cfg.rules.demolishTicks;
   }
 }
@@ -1357,9 +1361,28 @@ function damageAvatar(s: State, cfg: Config, target: Player, damage: number, eve
     sp.hold = null;
   }
   if (cfg.garrisons?.localDefenders) {
+    // Rallied troops following the fallen avatar automatically charge the nearest standing enemy castle instead of stalling under tower fire.
+    const foes = players(s).filter((q) => alive(s, q) && enemies(s, target, q));
+    let assaultTarget: Player | null = null;
+    let bestDist = 0;
+    for (const q of foes) {
+      const bx = (s.bases[q] % s.width) * CELL, by = Math.floor(s.bases[q] / s.width) * CELL;
+      const dist = (bx - avatar.x) ** 2 + (by - avatar.y) ** 2;
+      if (assaultTarget === null || dist < bestDist) {
+        assaultTarget = q;
+        bestDist = dist;
+      }
+    }
+    const byUid = new Map<number, Troop>(s.troops.map((t) => [t.uid, t]));
     for (const t of s.troops) {
       if (t.player === target && t.role === 'rally' && t.rallyFollow === 'avatar') {
         delete t.rallyFollow;
+        if (assaultTarget !== null) {
+          disengageTroop(t, byUid, cfg.garrisons.meleeTicks);
+          t.role = 'march';
+          t.target = assaultTarget;
+          delete t.rallyCell;
+        }
       }
     }
   }

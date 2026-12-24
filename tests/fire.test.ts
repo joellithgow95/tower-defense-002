@@ -6,7 +6,7 @@ import { configFor, defaultChoice, defaultConfig, maps } from '../src/core/maps'
 import { Match, fingerprint, runReplay } from '../src/core/match';
 import { SCENARIO_VERSION, parseScenarioManifest } from '../src/core/scenario';
 import { configForScenario, isScenario, scenarioIds, scenarioProblems, scenarioTheme } from '../src/core/scenarios';
-import { createMatch, garrisonRoom, step } from '../src/core/sim';
+import { CELL, createMatch, garrisonRoom, step } from '../src/core/sim';
 import type { Config, FireMechanicConfig, GameEvent, MapDef } from '../src/core/types';
 import { problems } from '../src/core/validate';
 import { Lockstep } from '../src/net/lockstep';
@@ -221,44 +221,62 @@ describe('fire mechanic: route reopening and destroyed-building policy', () => {
     expect(s.troops[0].to).toBe(breachCell);
   });
 
-  it('trims excess garrison when a burning spawner collapses and grants no refund if fire destroys a tower mid-demolish', () => {
+  it('refuses selling a burning tower, trims excess garrison on collapse, and grants no refund if fire destroys a tower mid-demolish', () => {
     const cfg = fireTestConfig(
       [
         { player: 0, id: 'barracks', x: 2, y: 1 }, // uid 1: health 18, garrison 5
         { player: 0, id: 'barracks', x: 6, y: 1 }, // uid 2: health 18, garrison 5 (far away, won't catch spread)
       ],
-      { ignitionTick: 2, ignitionIntervalTicks: 500, telegraphTicks: 1, spreadTicks: 500, burnTickInterval: 2, burnDamage: 6 },
+      { ignitionTick: 2, ignitionIntervalTicks: 500, telegraphTicks: 2, spreadTicks: 500, burnTickInterval: 2, burnDamage: 6 },
     );
-    cfg.rules.demolishTicks = 20; // Longer than burn duration (3 ticks telegraph + 6 ticks burn = 9 ticks).
+    cfg.rules.demolishTicks = 20; // Longer than burn duration.
     const s = createMatch(cfg);
+    // Stand within spirit reach of uid 1 at (2, 1).
+    s.spirits[0].x = 2 * CELL;
+    s.spirits[0].y = 1 * CELL;
     s.garrison[0].soldier = 8; // 8 waiting troops across 2 barracks (room = 10).
     expect(garrisonRoom(s, cfg, 0, 'soldier')).toBe(10);
 
-    // Tick 2: uid 1 telegraphs; tick 3: uid 1 ignites.
+    // Tick 2: uid 1 telegraphs.
     step(s, cfg);
     step(s, cfg);
-    step(s, cfg);
-    expect(s.towers[0].fire?.phase).toBe('burning');
+    expect(s.towers[0].fire?.phase).toBe('telegraph');
 
-    // Player starts selling uid 1 while it is already burning (demolish = 20).
+    // Selling is still allowed during telegraph, and starts demolish countdown while fire keeps ticking.
     step(s, cfg, [{ type: 'sell', player: 0, x: 2, y: 1 }]);
     expect(s.towers[0].demolish).toBe(19);
     const goldBeforeCollapse = s.gold[0];
 
-    // Advance until fire destroys uid 1 (burn ticks at 5, 7, 9 -> hp drops 18 -> 12 -> 6 -> 0 at tick 9, well before demolish completes).
+    // Advance until fire ignites and destroys uid 1 well before demolish completes.
     let destroyed = false;
-    for (let i = 0; i < 10; i++) {
+    for (let i = 0; i < 12; i++) {
       for (const e of step(s, cfg)) {
         if (e.type === 'fire' && e.kind === 'destroyed' && e.uid === 1) destroyed = true;
       }
     }
     expect(destroyed).toBe(true);
     expect(s.towers.map((t) => t.uid)).toEqual([2]);
-    // No refund was paid even though sell had been initiated.
+    // No refund was paid even though sell had been initiated before ignition.
     expect(s.gold[0]).toBe(goldBeforeCollapse);
     // Excess garrison trimmed from 8 down to remaining garrisonRoom (5).
     expect(garrisonRoom(s, cfg, 0, 'soldier')).toBe(5);
     expect(s.garrison[0].soldier).toBe(5);
+
+    // Once a tower is actively burning, selling it is refused with 'burning'.
+    const burnCfg = fireTestConfig(
+      [{ player: 0, id: 'archer', x: 2, y: 1 }],
+      { ignitionTick: 2, ignitionIntervalTicks: 500, telegraphTicks: 1, spreadTicks: 500, burnTickInterval: 10, burnDamage: 2 },
+    );
+    const sb = createMatch(burnCfg);
+    sb.spirits[0].x = 2 * CELL;
+    sb.spirits[0].y = 1 * CELL;
+    step(sb, burnCfg);
+    step(sb, burnCfg);
+    step(sb, burnCfg);
+    expect(sb.towers[0].fire?.phase).toBe('burning');
+    const refused = step(sb, burnCfg, [{ type: 'sell', player: 0, x: 2, y: 1 }]);
+    expect(refused).toContainEqual({ type: 'refused', action: { type: 'sell', player: 0, x: 2, y: 1 }, reason: 'burning' });
+    expect(sb.towers[0].demolish).toBe(0);
   });
 
   it('handles burning towers owned by a knocked-out player cleanly without crashing', () => {

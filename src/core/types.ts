@@ -287,7 +287,7 @@ export type Refusal =
   | 'blocks-route' | 'nothing-to-sell' | 'empty-garrison' | 'bad-target'
   | 'not-in-kit' | 'needs-walk' | 'out-of-reach' | 'bad-move' | 'cant-build-here'
   | 'no-machine' | 'blocks-sluice' | 'holding'
-  | 'not-available' | 'avatar-dead' | 'needs-embodied' | 'needs-spirit' | 'on-cooldown' | 'no-target';
+  | 'not-available' | 'avatar-dead' | 'needs-embodied' | 'needs-spirit' | 'on-cooldown' | 'no-target' | 'burning';
 
 export type GameEvent =
   | { type: 'shot'; from: number; target: number; x: number; y: number; avatar?: Player }

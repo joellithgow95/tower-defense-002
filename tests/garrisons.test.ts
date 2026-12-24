@@ -199,7 +199,9 @@ describe('independent experiment A: spawnOrigin spawner without localDefenders',
     expect(s2.troops).toHaveLength(0);
     expect(s2.departures[0]).toHaveLength(1);
 
-    // Sell the blocking archer at (6,2): once demolished (3 ticks), the queued soldier emerges at (6,2)!
+    // Sell the blocking archer at (6,2) from within walking reach: once demolished (3 ticks), the queued soldier emerges at (6,2)!
+    s2.spirits[0].x = 6 * CELL;
+    s2.spirits[0].y = 2 * CELL;
     step(s2, allBoxedCfg, [{ type: 'sell', player: 0, x: 6, y: 2 }]);
     for (let i = 0; i < 4; i++) step(s2, allBoxedCfg);
     expect(s2.departures[0]).toHaveLength(0);
@@ -321,7 +323,9 @@ describe('local defenders: capacity cap, blocked exits, and replenishment policy
     for (let i = 0; i < 20; i++) step(s, cfg);
     expect(s.troops).toHaveLength(0);
 
-    // Sell blocking archer -> defender spawns immediately at (6,2) on the tick the wall clears!
+    // Sell blocking archer from within walking reach -> defender spawns immediately at (6,2) on the tick the wall clears!
+    s.spirits[0].x = 6 * CELL;
+    s.spirits[0].y = 2 * CELL;
     step(s, cfg, [{ type: 'sell', player: 0, x: 6, y: 2 }]);
     step(s, cfg);
     expect(s.troops).toHaveLength(1);
@@ -577,6 +581,8 @@ describe('allies, shooters, and sold or fire-destroyed spawners', () => {
     expect(sSell.troops).toHaveLength(2);
     const savedStations = sSell.troops.map((t) => t.stationCell);
 
+    sSell.spirits[0].x = 4 * CELL;
+    sSell.spirits[0].y = 2 * CELL;
     step(sSell, sellCfg, [{ type: 'sell', player: 0, x: 4, y: 2 }]);
     for (let i = 0; i < 25; i++) step(sSell, sellCfg);
     expect(sSell.towers).toEqual([]);
@@ -1093,7 +1099,7 @@ describe('embodiment + garrisons integration: leading the charge', () => {
     suspendedTargetable: false,
   };
 
-  it('follows the advancing embodied avatar when rallied without coordinates, and holds last rallyCell cleanly on avatar death', () => {
+  it('follows the advancing embodied avatar when rallied without coordinates, holds while suspended, and auto-assaults on avatar death', () => {
     const cfg = garrisonTestConfig(
       [
         { player: 0, id: 'barracks', x: 2, y: 2 },
@@ -1151,20 +1157,15 @@ describe('embodiment + garrisons integration: leading the charge', () => {
     expect(s.spirits[0].avatar!.status).toBe('dead');
     expect(s.spirits[0].mode).toBe('walk');
 
-    // On avatar death: rallyFollow cleared and last rallyCell advanced east of initialRallyCell (NOT back at castle 0!).
-    const holdCell = s.troops[0].rallyCell!;
-    expect(holdCell % s.width).toBeGreaterThan(initialRallyCell % s.width);
-    expect(holdCell).not.toBe(s.bases[0]);
-    expect(s.troops.every((t) => t.role === 'rally' && t.rallyFollow === undefined && t.rallyCell === holdCell)).toBe(true);
+    // On avatar death: rallied troops following the avatar automatically switch to assault ('march') toward the enemy castle!
+    expect(s.troops.every((t) => t.role === 'march' && t.target === 1 && t.rallyFollow === undefined && t.rallyCell === undefined)).toBe(true);
+    expect(s.troops.every((t) => t.homeTowerUid !== undefined && t.stationCell !== undefined)).toBe(true);
 
-    // Even after the avatar respawns back at castle (0,2), the squad holds `holdCell` cleanly without teleporting or snapping back!
+    // Even after the avatar respawns back at castle (0,2), the surviving squad continues its assault cleanly without teleporting back!
+    const beforeX = s.troops.map((t) => t.from % s.width);
     for (let i = 0; i < 80; i++) step(s, cfg);
     expect(s.spirits[0].avatar!.status).toBe('suspended');
-    for (const t of s.troops) {
-      expect(t.role).toBe('rally');
-      expect(t.rallyCell).toBe(holdCell);
-      expect(t.rallyFollow).toBeUndefined();
-    }
+    expect(s.troops.some((t, i) => t.role === 'march' && (t.from % s.width) > beforeX[i]) || s.baseHealth[1] < cfg.rules.baseHealth).toBe(true);
   });
 });
 

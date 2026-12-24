@@ -33,6 +33,7 @@ import { createMapPicker } from './map-picker';
 import { createMenu, readInvite, type MenuScreen } from './menu';
 import { PLAYER_COLORS, type ModelTheme, modelThemeFor } from './models';
 import { ROOM_CODE, connect, newRoomCode } from './online';
+import { playActionTick, playAvatarDeath, playAvatarIgnite, playAvatarRespawn, playAvatarStrike, unlockSfx } from './sfx';
 import { type LocalSpirit, createView } from './view';
 
 const $ = (id: string) => document.getElementById(id)!;
@@ -161,7 +162,7 @@ const reasons = (): Record<Refusal, string> => ({
   'bad-target': 'You can only attack an enemy castle that is still standing.',
   'not-in-kit': 'Your spirit\'s followers can\'t build that.',
   'needs-walk': 'Walk to do that (Q).',
-  'out-of-reach': 'Walk closer, or fly as the wisp (Q): that is out of your spirit\'s reach.',
+  'out-of-reach': 'Walk closer: that is out of your spirit\'s reach.',
   'bad-move': 'That move is not allowed.',
   'cant-build-here': 'Nothing can be built there: not on rock, deep water, a causeway or a drowned tree.',
   'no-machine': 'There is no wheel there to turn.',
@@ -173,6 +174,7 @@ const reasons = (): Record<Refusal, string> => ({
   'needs-spirit': 'Return to overhead spirit mode to build or sell.',
   'on-cooldown': 'That avatar action is still cooling down.',
   'no-target': 'There is no valid target in range.',
+  burning: 'You cannot sell a tower while it is burning.',
 });
 
 function say(text: string, seconds = 2.5) {
@@ -256,6 +258,26 @@ function show(next: Match, nextConfig: Config, nextTheme: ModelTheme = themeFor(
   buildBadges();
 }
 
+function matchHint(online: boolean) {
+  const aim = foes(match.state).length > 1 ? ' Click an enemy castle (or press T) to pick who to attack.' : '';
+  if (config.embodiment && config.garrisons?.localDefenders) {
+    const ignite = config.embodiment.ability === 'ignite' ? ', G ignites enemy wood' : '';
+    return `Press V to embody your avatar (F strikes troops${ignite}). Spawners station defenders outside: R rallies them to you, Space assaults, H recalls.${aim}`;
+  }
+  if (config.garrisons?.localDefenders) {
+    return `Spawners station defenders outside that fight nearby enemies. Press R to rally them, Space to assault, H to recall.${aim}`;
+  }
+  if (config.embodiment) {
+    const ignite = config.embodiment.ability === 'ignite' ? ', G ignites enemy wood' : '';
+    return `Press V to embody your avatar (F strikes enemy troops${ignite}). Space launches your troops.${aim}`;
+  }
+  if (config.fire) {
+    return `Wooden buildings catch and spread fire — build Stone Towers as firebreaks! Space launches your troops.${aim}`;
+  }
+  if (online) return `Go! Space launches your troops; walk next to a building to sell it (X).${aim}`;
+  return `You are the ${spiritLabel(0)}. Walk with WASD, the arrows or by holding the mouse button. Build next to you (or press Q to fly as a wisp), and walk close to sell (X). Space launches your troops.${aim}`;
+}
+
 function restart(next: Choice = choice) {
   if (room) {
     if (room.host && room.phase === 'playing') net!.send({ t: 'lobby' });
@@ -271,8 +293,7 @@ function restart(next: Choice = choice) {
   owed = 0;
   paused = false;
   if (local) { say(''); return; }
-  const aim = foes(match.state).length > 1 ? ' Click an enemy castle (or press T) to pick who to attack.' : '';
-  say(`You are the ${spiritLabel(0)}. Walk with WASD, the arrows or by holding the mouse button. Build next to you, or press Q to fly as a wisp and build anywhere on your land (blue). Space launches your troops.${aim}`, 10);
+  say(matchHint(false), 10);
 }
 
 function spiritsFor(scenarioId: string): Record<string, SpiritDef> {
@@ -579,10 +600,16 @@ $('match-home').onclick = () => goHome();
 function build() {
   if (hover && !paused) act({ type: 'build', player: me, tower: selected, ...hover });
 }
-/** Sell the building under the cursor, in either mode. */
+/** Sell one of your buildings while walking within reach. */
 function sell() {
   if (!hover || paused) return;
   act({ type: 'sell', player: me, ...hover });
+}
+/** On a controller, selling while walking targets the nearest own building within spirit reach. */
+function walkSellCell(p: Player): Cell {
+  const near = withinReach(match.state, config, p).find((r) => r.kind === 'building');
+  if (near) return { x: near.cell % match.state.width, y: Math.floor(near.cell / match.state.width) };
+  return bodyCell(p);
 }
 function launch() {
   if (target < 0 || paused) return;
@@ -732,7 +759,7 @@ function togglePause() {
   say(paused ? 'Paused' : 'Go!', paused ? 1e6 : 1);
 }
 $('pause').onclick = togglePause;
-$('sell').onclick = () => say('Point at one of your buildings and press X.');
+$('sell').onclick = () => say('Walk next to one of your buildings, point at it, and press X.');
 $('launch').onclick = launch;
 $('embody-toggle').onclick = toggleEmbodied;
 $('avatar-attack').onclick = avatarAttack;
@@ -803,6 +830,7 @@ canvas.addEventListener('pointermove', (e) => {
 canvas.addEventListener('pointerleave', () => { if (!controllerActive) hover = null; });
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 canvas.addEventListener('pointerdown', (e) => {
+  unlockSfx();
   if (screen) return;
   point(e);
   // Left builds or aims; a left press out of reach, or holding the right button, walks.
@@ -816,6 +844,7 @@ canvas.addEventListener('pointerdown', (e) => {
 canvas.addEventListener('pointerup', endMouseWalk);
 canvas.addEventListener('pointercancel', endMouseWalk);
 addEventListener('keydown', (e) => {
+  unlockSfx();
   if (settings.active || e.metaKey || e.ctrlKey || e.altKey) return;
   const key = e.key.toLowerCase();
   if (key === 'escape' && !e.repeat) {
@@ -869,10 +898,25 @@ addEventListener('keyup', (e) => {
   syncHeld();
 });
 
-/** "6 Soldiers, 2 Knights": what is waiting in a castle. */
+/** "6 Soldiers, 2 Knights" in standard play, or stationed/rallied defender counts in garrison scenarios. */
 function armyText(garrison: Record<string, number>) {
   const parts = Object.entries(garrison).filter(([, n]) => n > 0).map(([id, n]) => `${n} ${config.content.troops[id].label}${n === 1 ? '' : 's'}`);
   return parts.join(', ') || 'no troops';
+}
+function playerArmyText(s: State, p: Player) {
+  if (!config.garrisons?.localDefenders) return armyText(s.garrison[p]);
+  let stationed = 0, rallied = 0;
+  for (const t of s.troops) {
+    if (t.player !== p || t.hp <= 0) continue;
+    if (t.role === 'defend') stationed++;
+    else if (t.role === 'rally') rallied++;
+  }
+  const parts: string[] = [];
+  if (rallied > 0) parts.push(`${rallied} rallied`);
+  if (stationed > 0) parts.push(`${stationed} stationed`);
+  const waiting = armyText(s.garrison[p]);
+  if (waiting !== 'no troops') parts.push(waiting);
+  return parts.join(', ') || 'no defenders';
 }
 
 function winText(winner: number | 'draw') {
@@ -886,21 +930,34 @@ function winText(winner: number | 'draw') {
 function react(events: GameEvent[], wasAlive: boolean) {
   view.show(events);
   const why = reasons();
+  const hadKill = events.some((e) => e.type === 'death');
   for (const e of events) {
     if (e.type !== 'refused' || !human(e.action.player)) continue;
-    say(local ? `${name(e.action.player)} · ${why[e.reason]}` : why[e.reason]);
+    if (!local && e.action.player === me && (e.action.type === 'avatar-attack' || e.action.type === 'avatar-ability')) {
+      playActionTick();
+    }
+    const text = e.reason === 'out-of-reach' && e.action.type === 'build'
+      ? 'Walk closer, or fly as the wisp (Q): that is out of your spirit\'s reach.'
+      : why[e.reason];
+    say(local ? `${name(e.action.player)} · ${text}` : text);
     if (!local && e.action.player === me && e.action.type === 'spirit-mode') {
       spiritModes[me] = match.state.spirits[me].mode;
     }
   }
   for (const e of events) {
-    if (e.type === 'avatar-death' && !local && e.player === me) {
+    if (e.type === 'avatar-attack' && !local && e.player === me) {
+      playAvatarStrike(hadKill);
+    } else if (e.type === 'avatar-ability' && !local && e.player === me) {
+      playAvatarIgnite();
+    } else if (e.type === 'avatar-death' && !local && e.player === me) {
+      playAvatarDeath();
       spiritModes[me] = match.state.spirits[me].mode;
       sentHeld = { ...STILL };
       mouseWalk = null;
       mouseHeld = { ...STILL };
-      say('Your avatar fell! Recovering at your castle.', 3);
+      say(config.garrisons?.localDefenders ? 'Your avatar fell! Any rallied squad charges on.' : 'Your avatar fell! Recovering at your castle.', 3);
     } else if (e.type === 'avatar-respawn' && !local && e.player === me) {
+      playAvatarRespawn();
       say('Your avatar respawned at your castle. Press V to embody.', 3);
     }
   }
@@ -979,8 +1036,8 @@ function readController(now: number) {
       : embodied()
         ? `Stick / D-pad  Move · ${label(bindings.build)}  Strike${igniteHelp} · ${label(bindings.launch)}  Launch · ${label(bindings.mode)}  Spirit${pauseHelp}`
         : walking()
-          ? `Stick / D-pad  Walk · ${towerButtons}  Tower · ${label(bindings.build)}  Build here${wheelHelp}${embodyHelp} · ${label(bindings.mode)}  Fly · ${label(bindings.launch)}  Launch${pauseHelp}`
-          : `Stick / D-pad  Fly · ${towerButtons}  Tower · ${label(bindings.build)}  Build or aim · ${label(bindings.sell)}  Sell · ${label(bindings.launch)}  Launch · ${label(bindings.mode)}  Walk${embodyHelp}${pauseHelp}`;
+          ? `Stick / D-pad  Walk · ${towerButtons}  Tower · ${label(bindings.build)}  Build here · ${label(bindings.sell)}  Sell nearby${wheelHelp}${embodyHelp} · ${label(bindings.mode)}  Fly · ${label(bindings.launch)}  Launch${pauseHelp}`
+          : `Stick / D-pad  Fly · ${towerButtons}  Tower · ${label(bindings.build)}  Build or aim · ${label(bindings.launch)}  Launch · ${label(bindings.mode)}  Walk${embodyHelp}${pauseHelp}`;
   const helpWithSettings = `${help} · View / Create  Settings`;
   if (controllerHelp.textContent !== helpWithSettings) controllerHelp.textContent = helpWithSettings;
 
@@ -1035,8 +1092,8 @@ function readController(now: number) {
     if (pressed(bindings.build)) avatarAttack();
     if (pressed(bindings.sell)) avatarAbility();
   } else if (pressed(bindings.sell)) {
-    if (walking()) say('Fly as the wisp to point at a building and sell it.');
-    else sell();
+    if (walking()) act({ type: 'sell', player: me, ...walkSellCell(me) });
+    else say('Walk next to a building to sell it (press mode to walk).');
   } else if (pressed(bindings.build)) {
     if (walking()) act({ type: 'build', player: me, tower: selected, ...bodyCell(me) });
     else buildOrAim();
@@ -1139,8 +1196,8 @@ function readLocalControllers(now: number) {
     const aim = seat.target;
     if (pressed(bindings.launch) && aim >= 0) queued.push({ type: 'launch', player, target: aim });
     if (pressed(bindings.sell)) {
-      if (walking(player)) say(`${name(player)} · Fly as the wisp to point at a building and sell it.`);
-      else queued.push({ type: 'sell', player, ...seat.cursor });
+      if (walking(player)) queued.push({ type: 'sell', player, ...walkSellCell(player) });
+      else say(`${name(player)} · Walk next to a building to sell it.`);
     } else if (pressed(bindings.build)) {
       // Flying, A builds at the wisp; walking, where the body stands.
       queued.push({ type: 'build', player, tower: seat.selected, ...(walking(player) ? bodyCell(player) : seat.cursor) });
@@ -1274,7 +1331,7 @@ function onServer(m: ServerMessage) {
     owed = 0;
     show(lock.match, lock.config, themeFor(m.scenario));
     if (!reconnecting || screen !== 'match-menu') showScreen(null);
-    say(me >= 0 ? 'Go! Space launches your troops; click an enemy castle (or press T) to aim.' : 'You are watching this match.', 6);
+    say(me >= 0 ? matchHint(true) : 'You are watching this match.', 8);
   } else if (m.t === 'turn') {
     lock?.receive(m);
   } else if (m.t === 'desync') {
@@ -1442,6 +1499,27 @@ function drawEmbodimentControls(s: State) {
   abilityBtn.disabled = !isEmbodied || av.abilityCooldown > 0;
 }
 
+function drawGarrisonControls(s: State) {
+  if (local || !config.garrisons?.localDefenders) return;
+  const rallyBtn = $('garrison-rally') as HTMLButtonElement;
+  const recallBtn = $('garrison-recall') as HTMLButtonElement;
+  const assaultBtn = $('garrison-assault') as HTMLButtonElement;
+  const canAct = me >= 0 && alive(s, me) && s.winner === null;
+  if (!canAct) {
+    rallyBtn.disabled = recallBtn.disabled = assaultBtn.disabled = true;
+    return;
+  }
+  let defenders = 0, mobilized = 0;
+  for (const t of s.troops) {
+    if (t.player !== me || t.hp <= 0) continue;
+    if (t.role === 'defend' || t.role === 'rally') defenders++;
+    if (t.role === 'rally' || (t.role === 'march' && t.stationCell !== undefined)) mobilized++;
+  }
+  rallyBtn.disabled = defenders === 0;
+  recallBtn.disabled = mobilized === 0;
+  assaultBtn.disabled = defenders === 0 || target < 0;
+}
+
 let hoverCheckKey = '';
 let hoverCheckOk = false;
 function cachedCanBuild(s: State, player: Player, tower: string, cell: Cell | null): boolean {
@@ -1471,11 +1549,12 @@ function draw(now: number, seconds: number) {
         ? ` · Respawn ${Math.max(1, Math.ceil(av.respawnTimer / TICKS_PER_SECOND))}s`
         : ` · Avatar ${av.hp}/${config.embodiment!.maxHealth}`
       : '';
-    text.textContent = alive(s, p) ? `${spirit} · ♥ ${s.baseHealth[p]}${gold} · ⚔ ${armyText(s.garrison[p])}${avatarStatus}` : 'fallen';
+    text.textContent = alive(s, p) ? `${spirit} · ♥ ${s.baseHealth[p]}${gold} · ⚔ ${playerArmyText(s, p)}${avatarStatus}` : 'fallen';
     el.classList.toggle('target', p === target);
     el.classList.toggle('fallen', !alive(s, p));
   }
   drawEmbodimentControls(s);
+  drawGarrisonControls(s);
   for (const c of cards) {
     c.button.setAttribute('aria-pressed', String(c.id === selected));
     c.button.classList.toggle('poor', me < 0 || s.gold[me] < config.content.towers[c.id].cost);
@@ -1513,7 +1592,7 @@ function drawLocalSeat(p: Player, el: HTMLElement, text: HTMLElement) {
   const towerDef = config.content.towers[tower];
   const selection = occupied ? ` · ${towerDef.label} (${towerDef.cost} gold)` : '';
   const aim = occupied && seat.target >= 0 ? ` · Aim: ${name(seat.target)}` : '';
-  text.textContent = alive(s, p) ? `♥ ${s.baseHealth[p]}${gold} · ⚔ ${armyText(s.garrison[p])}${selection}${aim}` : 'fallen';
+  text.textContent = alive(s, p) ? `♥ ${s.baseHealth[p]}${gold} · ⚔ ${playerArmyText(s, p)}${selection}${aim}` : 'fallen';
   el.classList.toggle('fallen', !alive(s, p));
   const cell = !screen && occupied && alive(s, p) ? (walking(p) ? bodyCell(p) : seat.cursor) : null;
   const own = cell && s.towers.find((t) => t.player === p && t.cell === cell.y * s.width + cell.x);

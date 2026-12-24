@@ -113,12 +113,22 @@ describe('building, both ways', () => {
 });
 
 describe('launching and selling', () => {
-  it('work in either mode, from anywhere', () => {
+  it('launches from anywhere, while selling requires walking within spirit reach', () => {
     const s = createMatch(rich);
     s.garrison[0].soldier = 2;
     s.spirits[0].x = 10 * CELL;
     expect(step(s, rich, [{ type: 'launch', player: 0, target: 1 }])).toContainEqual(expect.objectContaining({ type: 'launched', count: 2 }));
-    step(s, rich, [fly(), { type: 'build', player: 0, tower: 'archer', x: 3, y: 5 }, { type: 'sell', player: 0, x: 3, y: 5 }]);
+    step(s, rich, [fly(), { type: 'build', player: 0, tower: 'archer', x: 3, y: 5 }]);
+    // Flying as wisp cannot sell remotely.
+    expect(reason(step(s, rich, [{ type: 'sell', player: 0, x: 3, y: 5 }]))).toBe('needs-walk');
+    expect(s.towers[0].demolish).toBe(0);
+    // Walking far away (x = 10) cannot sell out of reach.
+    step(s, rich, [walk()]);
+    expect(reason(step(s, rich, [{ type: 'sell', player: 0, x: 3, y: 5 }]))).toBe('out-of-reach');
+    expect(s.towers[0].demolish).toBe(0);
+    // Walking within reach sells cleanly.
+    s.spirits[0].x = 3 * CELL;
+    step(s, rich, [{ type: 'sell', player: 0, x: 3, y: 5 }]);
     expect(s.towers[0].demolish).toBeGreaterThan(0);
   });
 });

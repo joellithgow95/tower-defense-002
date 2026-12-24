@@ -112,7 +112,8 @@ describe('building', () => {
   });
   it('refunds after the demolish delay', () => {
     const s = createMatch(quiet);
-    step(s, quiet, [fly(), { type: 'build', player: 0, tower: 'archer', x: 1, y: 4 }]);
+    // Castle is at (0, 5); (1, 4) is within Wisp's 1.5-cell reach while walking.
+    step(s, quiet, [{ type: 'build', player: 0, tower: 'archer', x: 1, y: 4 }]);
     step(s, quiet, [{ type: 'sell', player: 0, x: 1, y: 4 }]);
     const before = s.gold[0];
     for (let i = 0; i < quiet.rules.demolishTicks; i++) step(s, quiet);
@@ -139,6 +140,8 @@ describe('land', () => {
   it('stops spreading from a building once it is being sold', () => {
     const s = createMatch(rich);
     step(s, rich, [fly(), { type: 'build', player: 0, tower: 'archer', x: 3, y: 5 }]);
+    s.spirits[0].mode = 'walk';
+    s.spirits[0].x = 2 * CELL;
     step(s, rich, [{ type: 'sell', player: 0, x: 3, y: 5 }]);
     expect(s.towers[0].demolish).toBeGreaterThan(0);
     expect(checkBuild(s, rich, 0, 'archer', 6, 5)).toBe('not-your-land');
