@@ -111,7 +111,9 @@ export interface TerrainDef {
 export interface Content { troops: Record<string, TroopDef>; towers: Record<string, TowerDef>; spirits: Record<string, SpiritDef>; terrain: Record<string, TerrainDef>; machines: Record<string, MachineDef> }
 /** `teams[p]` is player p's team, one entry per castle on the map. [0, 1, 2] is a free-for-all; [0, 0, 1] is two against one. */
 /** `spirits[p]` is player p's spirit id; left out, players alternate Wisp, Mire, Wisp, Mire. */
-export interface Config { map: MapDef; rules: Rules; content: Content; teams: number[]; spirits?: string[] }
+/** The match-ending condition. Older configs and replays default to elimination. */
+export type Objective = { kind: 'elimination' };
+export interface Config { map: MapDef; rules: Rules; content: Content; teams: number[]; spirits?: string[]; objective?: Objective }
 
 export type Action =
   | { type: 'build'; player: Player; tower: string; x: number; y: number }
@@ -193,6 +195,6 @@ export interface State {
   /** One per map machine, in the map file's order. */
   machines: Machine[];
   nextUid: number;
-  /** The winning team, once only one team has a castle standing. */
+  /** The winning team or draw reported by the match objective. */
   winner: number | 'draw' | null;
 }
