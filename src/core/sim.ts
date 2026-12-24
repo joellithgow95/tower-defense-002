@@ -4,7 +4,7 @@
  * Keep it that way: whole numbers only, and no Math.random, Date, sin, cos or sqrt.
  */
 import { blockedCells, cellCosts, distances, machineCells, neighbours, nextStep, terrainAt, terrainFromRows, terrainIds, terrainWith } from './grid';
-import type { Action, Config, GameEvent, Player, Refusal, Spirit, SpiritDef, State, Tower, Troop } from './types';
+import type { Action, Config, GameEvent, Player, Refusal, Spirit, SpiritDef, State, TargetingStrategy, Tower, Troop } from './types';
 
 export const TICKS_PER_SECOND = 60;
 /** The most castles a map may have. Each player needs a colour in src/game/models.ts. */
@@ -412,6 +412,32 @@ function moveTroops(s: State, cfg: Config, blocked: boolean[], toCastles: number
   s.troops = s.troops.filter((t) => !arrived.has(t.uid));
 }
 
+/** Pick a living enemy in range. Ties keep the first troop in state order, even for strongest targeting. */
+function selectTroopTarget(s: State, tower: Tower, range: number, targeting: TargetingStrategy = 'nearest'): Troop | null {
+  const tx = (tower.cell % s.width) * CELL, ty = Math.floor(tower.cell / s.width) * CELL;
+  const rangeSquared = (range * UNITS_PER_THOUSANDTH) ** 2;
+  let target: Troop | null = null, bestDistance = rangeSquared + 1;
+  for (const t of s.troops) {
+    if (!enemies(s, t.player, tower.player) || t.hp <= 0) continue;
+    const p = troopPosition(s, t);
+    const distance = (p.x - tx) ** 2 + (p.y - ty) ** 2;
+    if (distance > rangeSquared) continue;
+    const better = targeting === 'strongest' ? target === null || t.hp > target.hp : distance < bestDistance;
+    if (better) { target = t; bestDistance = distance; }
+  }
+  return target;
+}
+
+/** Apply damage at once. A death pays its attacker once; step removes dead troops after the tower acts. */
+function damageTroop(s: State, cfg: Config, target: Troop, damage: number, attacker: Player, events: GameEvent[]) {
+  if (target.hp <= 0) return;
+  target.hp -= damage;
+  if (target.hp > 0) return;
+  s.gold[attacker] += cfg.content.troops[target.id].bounty;
+  const p = troopPosition(s, target);
+  events.push({ type: 'death', x: p.x, y: p.y, player: target.player });
+}
+
 function runTower(s: State, cfg: Config, tower: Tower, events: GameEvent[]) {
   const def = cfg.content.towers[tower.id];
   if (--tower.timer > 0) return;
@@ -423,25 +449,13 @@ function runTower(s: State, cfg: Config, tower: Tower, events: GameEvent[]) {
     events.push({ type: 'trained', player: tower.player, troop: def.troop });
     return;
   }
-  const tx = (tower.cell % s.width) * CELL, ty = Math.floor(tower.cell / s.width) * CELL;
-  const range = def.range * UNITS_PER_THOUSANDTH;
-  let target: Troop | null = null, best = range * range + 1;
-  for (const t of s.troops) {
-    if (!enemies(s, t.player, tower.player) || t.hp <= 0) continue;
-    const p = troopPosition(s, t);
-    const d = (p.x - tx) ** 2 + (p.y - ty) ** 2;
-    if (d < best) { best = d; target = t; }
-  }
+  const target = selectTroopTarget(s, tower, def.range, def.targeting);
   if (!target) { tower.timer = 1; return; }
   tower.timer = def.fireTicks;
   // Hits land at once; the arrow you see is only for show.
-  target.hp -= def.damage;
   const p = troopPosition(s, target);
   events.push({ type: 'shot', from: tower.cell, target: target.uid, x: p.x, y: p.y });
-  if (target.hp <= 0) {
-    s.gold[tower.player] += cfg.content.troops[target.id].bounty;
-    events.push({ type: 'death', x: p.x, y: p.y, player: target.player });
-  }
+  damageTroop(s, cfg, target, def.damage, tower.player, events);
 }
 
 /** The cell a point (in distance units) is in. Cell centres are whole multiples of CELL. */
