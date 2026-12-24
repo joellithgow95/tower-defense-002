@@ -25,11 +25,14 @@ export function createView(canvas: HTMLCanvasElement, initialTheme: ModelTheme =
   let board = new THREE.Group();
   scene.add(board);
   const towers = new Map<number, { model: THREE.Group; ruined: boolean; fire: ReturnType<typeof towerFireOverlay> }>();
-  const troops = new Map<number, { model: THREE.Group; bar: THREE.Mesh }>();
+  const troops = new Map<number, { model: THREE.Group; bar: THREE.Mesh; ring: THREE.Mesh }>();
   let effects: { mesh: THREE.Mesh; age: number; life: number; update: (p: number) => void }[] = [];
   let size = { width: 1, height: 1 };
   let spirits: { walk: THREE.Group; cursor: THREE.Group; reach: THREE.Mesh }[] = [];
   const reachGeometry = new THREE.RingGeometry(0.95, 1, 48);
+  const troopRingGeometry = new THREE.RingGeometry(0.24, 0.34, 20);
+  const defendRingMaterial = new THREE.MeshBasicMaterial({ color: 0x6ec6ff, transparent: true, opacity: 0.75, depthWrite: false });
+  const rallyRingMaterial = new THREE.MeshBasicMaterial({ color: 0xffb703, transparent: true, opacity: 0.85, depthWrite: false });
 
   const cursorGeometry = new THREE.PlaneGeometry(0.96, 0.96);
   const rangeGeometry = new THREE.RingGeometry(0.97, 1, 64);
@@ -165,6 +168,7 @@ export function createView(canvas: HTMLCanvasElement, initialTheme: ModelTheme =
   const arrowGeometry = new THREE.BoxGeometry(0.06, 0.06, 0.3);
   const puffGeometry = new THREE.DodecahedronGeometry(0.2, 0);
   const scorchGeometry = new THREE.CircleGeometry(0.45, 10);
+  const meleeSparkGeometry = new THREE.OctahedronGeometry(0.11, 0);
 
   function show(events: GameEvent[]) {
     for (const e of events) {
@@ -173,6 +177,15 @@ export function createView(canvas: HTMLCanvasElement, initialTheme: ModelTheme =
         const from = new THREE.Vector3(); place(mesh, e.from); from.copy(mesh.position).setY(1);
         const to = new THREE.Vector3(worldX(e.x / CELL), 0.3, worldZ(e.y / CELL));
         addEffect(mesh, 0.12, (p) => { mesh.position.lerpVectors(from, to, p); mesh.lookAt(to); });
+      } else if (e.type === 'melee') {
+        const spark = new THREE.Mesh(meleeSparkGeometry, new THREE.MeshBasicMaterial({ color: 0xffe066, transparent: true }));
+        spark.position.set(worldX(e.x / CELL), 0.42, worldZ(e.y / CELL));
+        addEffect(spark, 0.16, (p) => {
+          spark.position.y = 0.42 + p * 0.25;
+          spark.rotation.y = p * Math.PI * 2;
+          spark.scale.setScalar(1.2 - p * 0.7);
+          (spark.material as THREE.MeshBasicMaterial).opacity = 1 - p;
+        });
       } else if (e.type === 'death') {
         const mesh = new THREE.Mesh(puffGeometry, new THREE.MeshBasicMaterial({ color: PLAYER_COLORS[e.player], transparent: true }));
         mesh.position.set(worldX(e.x / CELL), 0.3, worldZ(e.y / CELL));
@@ -323,16 +336,35 @@ export function createView(canvas: HTMLCanvasElement, initialTheme: ModelTheme =
         const bar = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.05, 0.05), new THREE.MeshBasicMaterial({ color: 0x8dff70 }));
         bar.position.y = 0.95;
         model.add(bar);
+        const ring = new THREE.Mesh(troopRingGeometry, defendRingMaterial);
+        ring.rotation.x = -Math.PI / 2;
+        ring.position.y = 0.03;
+        ring.visible = false;
+        model.add(ring);
         board.add(model);
-        troops.set(t.uid, (v = { model, bar }));
+        troops.set(t.uid, (v = { model, bar, ring }));
       }
       const p = troopPosition(state, t);
-      v.model.position.set(worldX(p.x / CELL), Math.abs(Math.sin(performance.now() / 110 + t.uid)) * 0.05, worldZ(p.y / CELL));
+      const bob = Math.abs(Math.sin(now / 110 + t.uid)) * 0.05;
+      v.model.position.set(worldX(p.x / CELL), bob, worldZ(p.y / CELL));
       v.model.rotation.y = Math.atan2((t.to % state.width) - (t.from % state.width), Math.floor(t.to / state.width) - Math.floor(t.from / state.width));
       v.bar.rotation.y = -v.model.rotation.y;
       const full = troopHealth(state, cfg, t.player, t.id);
       v.bar.scale.x = Math.min(1, t.hp / full);
       v.bar.visible = t.hp < full;
+      if (t.role === 'defend') {
+        v.ring.visible = true;
+        v.ring.material = defendRingMaterial;
+        v.ring.position.y = 0.03 - bob;
+        v.ring.scale.setScalar(1);
+      } else if (t.role === 'rally') {
+        v.ring.visible = true;
+        v.ring.material = rallyRingMaterial;
+        v.ring.position.y = 0.03 - bob;
+        v.ring.scale.setScalar(1 + Math.sin(now / 150 + t.uid) * 0.08);
+      } else {
+        v.ring.visible = false;
+      }
     }
     effects = effects.filter((e) => {
       e.age += seconds;

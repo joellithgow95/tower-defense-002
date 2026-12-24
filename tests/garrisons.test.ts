@@ -17,7 +17,7 @@ import {
   troopHealth,
   troopPosition,
 } from '../src/core/sim';
-import type { Config, GarrisonMechanicConfig, GameEvent, MapDef, TowerDef } from '../src/core/types';
+import type { Action, Config, EmbodimentMechanicConfig, GarrisonMechanicConfig, GameEvent, MapDef, TowerDef } from '../src/core/types';
 import { problems } from '../src/core/validate';
 import { Lockstep } from '../src/net/lockstep';
 import type { ClientMessage, ServerMessage } from '../src/net/protocol';
@@ -632,6 +632,7 @@ describe('garrison-outpost scenario pack, validation, replay v5, and online sync
       localDefenders: true,
       localCapacity: 3,
       guardRadius: 2500,
+      rallyRadius: 4000,
       meleeDamage: 2,
       meleeTicks: 30,
       consumeCapacityWhileDeployed: true,
@@ -662,6 +663,10 @@ describe('garrison-outpost scenario pack, validation, replay v5, and online sync
       .toThrow('localCapacity must be a whole number from 1 to 20');
     expect(() => parseScenarioManifest({ ...baseManifest, mechanics: { garrisons: { ...BASE_GARRISONS, guardRadius: 200 } } }))
       .toThrow('guardRadius must be a whole number from 500 to 10000');
+    expect(() => parseScenarioManifest({ ...baseManifest, mechanics: { garrisons: { ...BASE_GARRISONS, rallyRadius: 499 } } }))
+      .toThrow('rallyRadius must be a whole number from 500 to 20000');
+    expect(() => parseScenarioManifest({ ...baseManifest, mechanics: { garrisons: { ...BASE_GARRISONS, rallyRadius: 20_001 } } }))
+      .toThrow('rallyRadius must be a whole number from 500 to 20000');
     expect(() => parseScenarioManifest({ ...baseManifest, mechanics: { garrisons: { ...BASE_GARRISONS, meleeDamage: 1.5 } } }))
       .toThrow('meleeDamage must be a whole number from 1 to 1000');
     expect(() => parseScenarioManifest({ ...baseManifest, mechanics: { garrisons: { ...BASE_GARRISONS, meleeTicks: 601 } } }))
@@ -671,14 +676,22 @@ describe('garrison-outpost scenario pack, validation, replay v5, and online sync
     expect(() => parseScenarioManifest({ ...baseManifest, mechanics: { garrisons: { ...BASE_GARRISONS, consumeCapacityWhileDeployed: 1 } } }))
       .toThrow('consumeCapacityWhileDeployed must be true or false');
 
+    // Omitting rallyRadius is valid and keeps the key absent; setting a valid integer preserves it.
+    const parsedOmitted = parseScenarioManifest({ ...baseManifest, mechanics: { garrisons: { ...BASE_GARRISONS } } });
+    expect('rallyRadius' in parsedOmitted.mechanics!.garrisons!).toBe(false);
+    const parsedExplicit = parseScenarioManifest({ ...baseManifest, mechanics: { garrisons: { ...BASE_GARRISONS, rallyRadius: 6000 } } });
+    expect(parsedExplicit.mechanics!.garrisons!.rallyRadius).toBe(6000);
+
     // validate.ts problems() checks direct Config.garrisons mutations too.
     const cfg = configForScenario('garrison-outpost', { map: 'rocky-pass', mode: 'duel' });
     cfg.garrisons!.localCapacity = 25;
     cfg.garrisons!.guardRadius = 100;
+    cfg.garrisons!.rallyRadius = 25_000;
     cfg.garrisons!.meleeTicks = 0;
     const found = problems(cfg).join(' ');
     expect(found).toContain('"localCapacity" must be a whole number from 1 to 20');
     expect(found).toContain('"guardRadius" must be a whole number from 500 to 10000');
+    expect(found).toContain('"rallyRadius" must be a whole number from 500 to 20000');
     expect(found).toContain('"meleeTicks" must be a whole number from 1 to 600');
   });
 
@@ -755,10 +768,395 @@ describe('garrison-outpost scenario pack, validation, replay v5, and online sync
     expect(fingerprint(spectator.game!.match.state)).toBe(fingerprint(a.game!.match.state));
     expect(a.desync || b.desync || spectator.desync).toBe(false);
   });
+
+  it('synchronizes garrison-order (rally, assault, defend) across RoomCore/Lockstep, cleans malformed inputs, and replays v5', () => {
+    let seed = 91;
+    const rng = () => ((seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31);
+    const room = new RoomCore(rng);
+
+    class FakeBrowser {
+      inbox: ServerMessage[] = [];
+      game: Lockstep | null = null;
+      desync = false;
+      orders: GameEvent[] = [];
+      constructor(readonly id: string) {}
+      connect() { room.join(this.id, this.id, 'test', (m) => this.inbox.push(structuredClone(m))); }
+      send(m: ClientMessage) { room.receive(this.id, structuredClone(m)); }
+      catchUp() {
+        for (const m of this.inbox.splice(0)) {
+          if (m.t === 'start') this.game = new Lockstep(m, configForScenario(m.scenario, m, m.settings));
+          if (m.t === 'turn') this.game?.receive(m);
+          if (m.t === 'desync') this.desync = true;
+        }
+        for (let r = this.game?.step(); r; r = this.game!.step()) {
+          for (const e of r.events) if (e.type === 'garrison-order') this.orders.push(e);
+          if (r.report) this.send({ t: 'fingerprint', ...r.report });
+        }
+      }
+    }
+
+    const [a, b, spectator] = ['a', 'b', 'c'].map((id) => new FakeBrowser(id));
+    a.connect();
+    b.connect();
+    a.send({ t: 'setup', scenario: 'garrison-outpost', map: 'rocky-pass', mode: 'duel' });
+    a.send({ t: 'start' });
+    a.catchUp();
+    b.catchUp();
+
+    // Build barracks close to each castle on Rocky Pass, then train defenders, rally, recall, and assault.
+    for (let turn = 0; turn < 280; turn++) {
+      if (turn === 2) {
+        a.send({ t: 'action', action: { type: 'spirit-mode', player: 0, mode: 'cursor' } });
+        a.send({ t: 'action', action: { type: 'build', player: 0, tower: 'barracks', x: 2, y: 6 } });
+        b.send({ t: 'action', action: { type: 'spirit-mode', player: 1, mode: 'cursor' } });
+        // Spoof player: 0 -> RoomCore must stamp player: 1 from seat!
+        b.send({ t: 'action', action: { type: 'build', player: 0, tower: 'barracks', x: 19, y: 6 } });
+      }
+      if (turn === 120) {
+        // Malformed garrison-orders must be dropped cleanly by RoomCore.
+        a.send({ t: 'action', action: { type: 'garrison-order', player: 0, order: 'charge' as 'rally' } });
+        a.send({ t: 'action', action: { type: 'garrison-order', player: 0, order: 'rally', x: 3.5, y: 6 } });
+        a.send({ t: 'action', action: { type: 'garrison-order', player: 0, order: 'rally', x: 3 } });
+        a.send({ t: 'action', action: { type: 'garrison-order', player: 0, order: 'assault', target: '1' as unknown as number } });
+        // Valid rally near barracks (2,6) -> cell (4,6) within rallyRadius 4000.
+        a.send({ t: 'action', action: { type: 'garrison-order', player: 0, order: 'rally', x: 4, y: 6 } });
+        // Player 1 sends spoofed player: 0 rally -> RoomCore stamps player: 1.
+        b.send({ t: 'action', action: { type: 'garrison-order', player: 0, order: 'rally', x: 17, y: 6 } });
+      }
+      if (turn === 150) {
+        // Recall player 0 defenders back to station.
+        a.send({ t: 'action', action: { type: 'garrison-order', player: 0, order: 'defend' } });
+      }
+      if (turn === 175) {
+        // Re-rally then assault enemy castle!
+        a.send({ t: 'action', action: { type: 'garrison-order', player: 0, order: 'rally', x: 4, y: 6 } });
+      }
+      if (turn === 185) {
+        a.send({ t: 'action', action: { type: 'garrison-order', player: 0, order: 'assault', target: 1 } });
+        b.send({ t: 'action', action: { type: 'garrison-order', player: 1, order: 'assault', target: 0 } });
+      }
+      room.turn();
+      a.catchUp();
+      if (turn < 195 || turn > 225) b.catchUp();
+      if (turn === 195) { room.leave('b'); b.inbox = []; b.game = null; }
+      if (turn === 225) b.connect();
+      if (turn === 240) spectator.connect();
+      if (turn >= 240) spectator.catchUp();
+    }
+    for (const browser of [a, b, spectator]) browser.catchUp();
+
+    expect(a.orders.some((e) => e.type === 'garrison-order' && e.player === 0 && e.order === 'rally' && e.count > 0)).toBe(true);
+    expect(a.orders.some((e) => e.type === 'garrison-order' && e.player === 0 && e.order === 'defend' && e.count > 0)).toBe(true);
+    expect(a.orders.some((e) => e.type === 'garrison-order' && e.player === 0 && e.order === 'assault' && e.target === 1 && e.count > 0)).toBe(true);
+    expect(a.orders.some((e) => e.type === 'garrison-order' && e.player === 1 && e.order === 'rally' && e.count > 0)).toBe(true);
+    expect(a.orders.some((e) => e.type === 'garrison-order' && e.player === 1 && e.order === 'assault' && e.target === 0 && e.count > 0)).toBe(true);
+
+    expect(fingerprint(b.game!.match.state)).toBe(fingerprint(a.game!.match.state));
+    expect(fingerprint(spectator.game!.match.state)).toBe(fingerprint(a.game!.match.state));
+    expect(a.desync || b.desync || spectator.desync).toBe(false);
+
+    const replay = JSON.parse(JSON.stringify(a.game!.match.replay()));
+    expect(replay.version).toBe(5);
+    expect(replay.actions.some((entry: { action: Action }) => entry.action.type === 'garrison-order')).toBe(true);
+    expect(fingerprint(runReplay(replay))).toBe(fingerprint(a.game!.match.state));
+  });
+});
+
+describe('garrison mobilization orders: rally, defend (recall), assault, and counterattack risk', () => {
+  it('refuses garrison-order when localDefenders is disabled, and validates bounds/walkability/target', () => {
+    const offCfg = garrisonTestConfig([{ player: 0, id: 'barracks', x: 3, y: 2 }], { localDefenders: false });
+    const sOff = createMatch(offCfg);
+    expect(step(sOff, offCfg, [{ type: 'garrison-order', player: 0, order: 'rally', x: 4, y: 2 }])).toContainEqual({
+      type: 'refused',
+      action: { type: 'garrison-order', player: 0, order: 'rally', x: 4, y: 2 },
+      reason: 'not-available',
+    });
+
+    const onCfg = garrisonTestConfig(
+      [{ player: 0, id: 'barracks', x: 3, y: 2 }],
+      { localDefenders: true, localCapacity: 1, rallyRadius: 2000 },
+      [
+        '...........',
+        '...........',
+        '1....#....2',
+        '...........',
+        '...........',
+      ],
+    );
+    const s = createMatch(onCfg);
+    for (let i = 0; i < 12; i++) step(s, onCfg);
+
+    // Off-board -> outside
+    expect(step(s, onCfg, [{ type: 'garrison-order', player: 0, order: 'rally', x: 99, y: 2 }])).toContainEqual({
+      type: 'refused',
+      action: { type: 'garrison-order', player: 0, order: 'rally', x: 99, y: 2 },
+      reason: 'outside',
+    });
+    // Unwalkable rock at (5,2) -> bad-move
+    expect(step(s, onCfg, [{ type: 'garrison-order', player: 0, order: 'rally', x: 5, y: 2 }])).toContainEqual({
+      type: 'refused',
+      action: { type: 'garrison-order', player: 0, order: 'rally', x: 5, y: 2 },
+      reason: 'bad-move',
+    });
+    // Occupied tower cell at (3,2) -> bad-move
+    expect(step(s, onCfg, [{ type: 'garrison-order', player: 0, order: 'rally', x: 3, y: 2 }])).toContainEqual({
+      type: 'refused',
+      action: { type: 'garrison-order', player: 0, order: 'rally', x: 3, y: 2 },
+      reason: 'bad-move',
+    });
+    // Valid cell (9,2) with no defenders within rallyRadius 2000 -> no-target
+    expect(step(s, onCfg, [{ type: 'garrison-order', player: 0, order: 'rally', x: 9, y: 2 }])).toContainEqual({
+      type: 'refused',
+      action: { type: 'garrison-order', player: 0, order: 'rally', x: 9, y: 2 },
+      reason: 'no-target',
+    });
+    // Recall with no mobilized troops -> no-target
+    expect(step(s, onCfg, [{ type: 'garrison-order', player: 0, order: 'defend' }])).toContainEqual({
+      type: 'refused',
+      action: { type: 'garrison-order', player: 0, order: 'defend' },
+      reason: 'no-target',
+    });
+    // Assault with invalid or self target -> bad-target
+    expect(step(s, onCfg, [{ type: 'garrison-order', player: 0, order: 'assault', target: 0 }])).toContainEqual({
+      type: 'refused',
+      action: { type: 'garrison-order', player: 0, order: 'assault', target: 0 },
+      reason: 'bad-target',
+    });
+  });
+
+  it('recruits ONLY defenders within rallyRadius deterministically and leaves distant defenders on post', () => {
+    const cfg = garrisonTestConfig(
+      [
+        { player: 0, id: 'barracks', x: 2, y: 2 }, // uid 1 (near)
+        { player: 0, id: 'barracks', x: 8, y: 2 }, // uid 2 (far)
+      ],
+      { localDefenders: true, localCapacity: 2, guardRadius: 2000, rallyRadius: 2500 },
+    );
+    const s = createMatch(cfg);
+    for (let i = 0; i < 25; i++) step(s, cfg);
+    expect(s.troops).toHaveLength(4);
+
+    // Rally at (3,2) with rallyRadius 2500: recruits the 2 defenders around (2,2), leaves the 2 at (8,2) on post!
+    const dest = 2 * 11 + 3;
+    const events = step(s, cfg, [{ type: 'garrison-order', player: 0, order: 'rally', x: 3, y: 2 }]);
+    expect(events).toContainEqual({ type: 'garrison-order', player: 0, order: 'rally', count: 2, cell: dest });
+
+    const nearTroops = s.troops.filter((t) => t.homeTowerUid === 1);
+    const farTroops = s.troops.filter((t) => t.homeTowerUid === 2);
+    expect(nearTroops.every((t) => t.role === 'rally' && t.rallyCell === dest && t.rallyFollowAvatar === false)).toBe(true);
+    expect(farTroops.every((t) => t.role === 'defend' && t.rallyCell === undefined && t.rallyFollowAvatar === undefined)).toBe(true);
+
+    // Run ticks until rallied troops reach rallyCell (3,2) and hold there while distant troops remain on their stationCells.
+    for (let i = 0; i < 80; i++) step(s, cfg);
+    for (const t of nearTroops) {
+      expect(t.from).toBe(dest);
+      expect(t.to).toBe(dest);
+      expect(t.progress).toBe(0);
+    }
+    for (const t of farTroops) {
+      expect(t.role).toBe('defend');
+      expect(t.from).toBe(t.stationCell);
+      expect(t.to).toBe(t.stationCell);
+    }
+  });
+
+  it('exposes the spawner lane to counterattack when defenders rally away, and recall pulls them back to intercept', () => {
+    const cfg = garrisonTestConfig(
+      [{ player: 0, id: 'barracks', x: 5, y: 2 }],
+      { localDefenders: true, localCapacity: 2, guardRadius: 2000, rallyRadius: 5000, meleeDamage: 3, meleeTicks: 4 },
+      [
+        '...........',
+        '...........',
+        '1.........2',
+        '...........',
+        '...........',
+        '...........',
+        '...........',
+      ],
+    );
+    patchSpawner(cfg, 'barracks', { spawnTicks: 1000 });
+    const s = createMatch(cfg);
+    const stationA = 1 * 11 + 5; // (5,1)
+    const stationB = 2 * 11 + 6; // (6,2)
+    s.troops.push(
+      {
+        uid: 10, id: 'soldier', player: 0, target: 1, hp: 10,
+        from: stationA, to: stationA, progress: 0,
+        homeTowerUid: 1, role: 'defend', stationCell: stationA, engagedWith: null, meleeTimer: 4,
+      },
+      {
+        uid: 11, id: 'soldier', player: 0, target: 1, hp: 10,
+        from: stationB, to: stationB, progress: 0,
+        homeTowerUid: 1, role: 'defend', stationCell: stationB, engagedWith: null, meleeTimer: 4,
+      },
+    );
+
+    // Rally both defenders far south to (5,6), leaving the barracks lane at y=2 completely unguarded!
+    step(s, cfg, [{ type: 'garrison-order', player: 0, order: 'rally', x: 5, y: 6 }]);
+    for (let i = 0; i < 280; i++) step(s, cfg);
+    expect(s.troops.every((t) => t.from === 6 * 11 + 5 && t.role === 'rally')).toBe(true);
+
+    // Spawn an enemy wave marching west along y=2 past the unguarded barracks -> reaches castle 1 with ZERO melee interference!
+    s.troops.push({
+      uid: 30, id: 'soldier', player: 1, target: 0, hp: 6,
+      from: 2 * 11 + 9, to: 2 * 11 + 8, progress: 0,
+      role: 'march', engagedWith: null, meleeTimer: 4,
+    });
+    let meleeWhileAway = 0;
+    let baseHits = 0;
+    for (let i = 0; i < 520; i++) {
+      for (const e of step(s, cfg)) {
+        if (e.type === 'melee') meleeWhileAway++;
+        if (e.type === 'base-hit' && e.player === 0) baseHits++;
+      }
+    }
+    expect(meleeWhileAway).toBe(0);
+    expect(baseHits).toBe(1);
+
+    // Now recall (`defend`) the rallied defenders back to their stations!
+    const recallEvents = step(s, cfg, [{ type: 'garrison-order', player: 0, order: 'defend' }]);
+    expect(recallEvents).toContainEqual({ type: 'garrison-order', player: 0, order: 'defend', count: 2 });
+    expect(s.troops.every((t) => t.role === 'defend' && t.rallyCell === undefined && t.rallyFollowAvatar === undefined)).toBe(true);
+
+    for (let i = 0; i < 280; i++) step(s, cfg);
+    expect(s.troops.find((t) => t.uid === 10)!.from).toBe(stationA);
+    expect(s.troops.find((t) => t.uid === 11)!.from).toBe(stationB);
+
+    // Send a second enemy wave along y=2 -> now the recalled defenders intercept and kill it!
+    s.troops.push({
+      uid: 31, id: 'soldier', player: 1, target: 0, hp: 6,
+      from: 2 * 11 + 9, to: 2 * 11 + 8, progress: 0,
+      role: 'march', engagedWith: null, meleeTimer: 4,
+    });
+    let meleeAfterRecall = 0;
+    for (let i = 0; i < 220; i++) {
+      for (const e of step(s, cfg)) {
+        if (e.type === 'melee') meleeAfterRecall++;
+      }
+    }
+    expect(meleeAfterRecall).toBeGreaterThan(0);
+    expect(s.troops.some((t) => t.uid === 31)).toBe(false);
+  });
+
+  it('recalls assaulting (`march`) garrison troops back to stationCell and enforces consumeCapacityWhileDeployed on assault', () => {
+    const cfg = garrisonTestConfig(
+      [{ player: 0, id: 'barracks', x: 2, y: 2 }],
+      { localDefenders: true, localCapacity: 2, guardRadius: 2000, rallyRadius: 3000, consumeCapacityWhileDeployed: true },
+    );
+    const s = createMatch(cfg);
+    for (let i = 0; i < 25; i++) step(s, cfg);
+    expect(s.troops).toHaveLength(2);
+    const stations = new Map(s.troops.map((t) => [t.uid, t.stationCell!]));
+
+    // Rally then assault enemy castle 1!
+    step(s, cfg, [{ type: 'garrison-order', player: 0, order: 'rally', x: 3, y: 2 }]);
+    const assaultEvents = step(s, cfg, [{ type: 'garrison-order', player: 0, order: 'assault', target: 1 }]);
+    expect(assaultEvents).toContainEqual({ type: 'garrison-order', player: 0, order: 'assault', count: 2, target: 1 });
+    expect(s.troops.every((t) => t.role === 'march' && t.target === 1 && t.homeTowerUid === 1 && t.rallyCell === undefined)).toBe(true);
+
+    // Advance 30 ticks (3 spawn cycles): consumeCapacityWhileDeployed is true, so NO free replacement defenders spawn!
+    for (let i = 0; i < 30; i++) step(s, cfg);
+    expect(s.troops).toHaveLength(2);
+    expect(spawnerDefenderCount(s, cfg, 1)).toBe(2);
+
+    // Recall (`defend`) works on assaulting garrison troops (`role === 'march'` with `stationCell !== undefined`)!
+    const recallEvents = step(s, cfg, [{ type: 'garrison-order', player: 0, order: 'defend' }]);
+    expect(recallEvents).toContainEqual({ type: 'garrison-order', player: 0, order: 'defend', count: 2 });
+    expect(s.troops.every((t) => t.role === 'defend')).toBe(true);
+    for (let i = 0; i < 120; i++) step(s, cfg);
+    for (const t of s.troops) {
+      expect(t.from).toBe(stations.get(t.uid));
+      expect(t.to).toBe(stations.get(t.uid));
+    }
+
+    // Assault again directly from `'defend'` (no rallied troops -> recruits defenders within rallyRadius of anchor),
+    // let them reach enemy castle and die -> spawner then replenishes!
+    step(s, cfg, [{ type: 'garrison-order', player: 0, order: 'assault', target: 1, x: 2, y: 2 }]);
+    expect(s.troops.every((t) => t.role === 'march')).toBe(true);
+    // Kill one assaulting soldier -> spawner immediately trains 1 replacement within a spawn cycle.
+    s.troops.pop();
+    expect(spawnerDefenderCount(s, cfg, 1)).toBe(1);
+    for (let i = 0; i < 15; i++) step(s, cfg);
+    expect(s.troops).toHaveLength(2);
+    expect(s.troops.filter((t) => t.role === 'defend')).toHaveLength(1);
+  });
+});
+
+describe('embodiment + garrisons integration: leading the charge', () => {
+  const EMBODIMENT: EmbodimentMechanicConfig = {
+    maxHealth: 10,
+    moveSpeedPercent: 100,
+    attackDamage: 4,
+    attackRange: 1500,
+    attackCooldownTicks: 20,
+    respawnTicks: 60,
+    suspendedTargetable: false,
+  };
+
+  it('follows the advancing embodied avatar when rallied without coordinates, and holds last rallyCell cleanly on avatar death', () => {
+    const cfg = garrisonTestConfig(
+      [
+        { player: 0, id: 'barracks', x: 2, y: 2 },
+        { player: 1, id: 'archer', x: 8, y: 2 }, // Range 2.5 covers x=6..10 along y=2
+      ],
+      { localDefenders: true, localCapacity: 2, guardRadius: 2000, rallyRadius: 3500 },
+    );
+    patchShooter(cfg, 'archer', { fireTicks: 200, damage: 10 });
+    cfg.embodiment = { ...EMBODIMENT };
+    const s = createMatch(cfg);
+    // Prime the archer so it fires immediately when the avatar enters range, then stays on cooldown during respawn.
+    s.towers.find((t) => t.id === 'archer')!.timer = 1;
+
+    // Train 2 defenders around barracks (2,2).
+    for (let i = 0; i < 25; i++) step(s, cfg);
+    expect(s.troops).toHaveLength(2);
+
+    // Enter embodied mode and walk east past the barracks to x ~ 3 cells.
+    step(s, cfg, [
+      { type: 'spirit-mode', player: 0, mode: 'embodied' },
+      { type: 'spirit-move', player: 0, x: 1, y: 0 },
+    ]);
+    for (let i = 0; i < 65; i++) step(s, cfg);
+    expect(s.spirits[0].mode).toBe('embodied');
+    expect(s.spirits[0].avatar!.status).toBe('active');
+    expect(s.spirits[0].avatar!.x).toBeGreaterThan(2 * CELL);
+
+    // Issue rally WITHOUT explicit (x, y) while embodied -> recruits defenders with rallyFollowAvatar: true!
+    const rallyEvents = step(s, cfg, [{ type: 'garrison-order', player: 0, order: 'rally' }]);
+    expect(rallyEvents).toContainEqual(expect.objectContaining({ type: 'garrison-order', player: 0, order: 'rally', count: 2 }));
+    expect(s.troops.every((t) => t.role === 'rally' && t.rallyFollowAvatar === true)).toBe(true);
+    const initialRallyCell = s.troops[0].rallyCell!;
+
+    // Continue advancing east toward (6,2): rallied troops' rallyCell updates dynamically to track the live avatar!
+    let avatarDiedAt: { x: number; y: number } | null = null;
+    for (let i = 0; i < 160 && !avatarDiedAt; i++) {
+      for (const e of step(s, cfg)) {
+        if (e.type === 'avatar-death' && e.player === 0) avatarDiedAt = { x: e.x, y: e.y };
+      }
+    }
+    expect(avatarDiedAt).not.toBeNull();
+    expect(s.spirits[0].avatar!.status).toBe('dead');
+    expect(s.spirits[0].mode).toBe('walk');
+
+    // On avatar death: rallyFollowAvatar cleared to false and last rallyCell advanced east of initialRallyCell (NOT back at castle 0!).
+    const holdCell = s.troops[0].rallyCell!;
+    expect(holdCell % s.width).toBeGreaterThan(initialRallyCell % s.width);
+    expect(holdCell).not.toBe(s.bases[0]);
+    expect(s.troops.every((t) => t.role === 'rally' && t.rallyFollowAvatar === false && t.rallyCell === holdCell)).toBe(true);
+
+    // Even after the avatar respawns back at castle (0,2), the squad holds `holdCell` cleanly without teleporting or snapping back!
+    for (let i = 0; i < 80; i++) step(s, cfg);
+    expect(s.spirits[0].avatar!.status).toBe('suspended');
+    for (const t of s.troops) {
+      expect(t.role).toBe('rally');
+      expect(t.rallyCell).toBe(holdCell);
+      expect(t.rallyFollowAvatar).toBe(false);
+    }
+  });
 });
 
 describe('zero impact on default scenario and legacy replays', () => {
-  it('adds no extra keys to default Config, State, Tower, or Troop and preserves combat fingerprint 00abcb25', () => {
+  it('adds no extra keys to default Config, State, Tower, or Troop, refuses garrison-order, and preserves combat fingerprint 00abcb25', () => {
     const legacy: Config = { map: maps[defaultChoice.map], rules: gameRules, content, teams: [...modes.duel.teams] };
     const defaultCfg = configFor(defaultChoice);
     const defaultScenarioCfg = configForScenario('default', defaultChoice);
@@ -766,6 +1164,14 @@ describe('zero impact on default scenario and legacy replays', () => {
     expect(defaultScenarioCfg).toEqual(legacy);
     expect('garrisons' in defaultCfg).toBe(false);
     expect('garrisons' in defaultScenarioCfg).toBe(false);
+
+    const refusalMatch = new Match(defaultCfg);
+    const refused = refusalMatch.step([{ type: 'garrison-order', player: 0, order: 'rally', x: 2, y: 2 }]);
+    expect(refused).toContainEqual({
+      type: 'refused',
+      action: { type: 'garrison-order', player: 0, order: 'rally', x: 2, y: 2 },
+      reason: 'not-available',
+    });
 
     const combatCfg = structuredClone(defaultConfig);
     combatCfg.map = {

@@ -246,6 +246,7 @@ function show(next: Match, nextConfig: Config, nextTheme: ModelTheme = themeFor(
   holdingWheel = padHolding = wheelHinted = false;
   buildCards();
   showKit();
+  $('garrison-controls').hidden = local || !config.garrisons?.localDefenders;
   cursor = { x: home % width, y: Math.floor(home / width) };
   if (controllerActive) hover = cursor;
   view.reset(match.state, config, nextTheme);
@@ -466,6 +467,7 @@ function setLocal(active: boolean) {
   document.body.classList.toggle('local', local);
   $('controller-open').textContent = local ? 'Player 1 controller settings' : 'Controller settings';
   for (const id of ['cards', 'launch', 'sell']) $(id).hidden = local;
+  $('garrison-controls').hidden = local || !config.garrisons?.localDefenders;
   if (!local) {
     controllers.reset(0);
     localSpirits = [];
@@ -576,7 +578,29 @@ function sell() {
   act({ type: 'sell', player: me, ...hover });
 }
 function launch() {
-  if (target >= 0 && !paused) act({ type: 'launch', player: me, target });
+  if (target < 0 || paused) return;
+  if (config.garrisons?.localDefenders && match.state.troops.some((t) => t.player === me && t.role === 'rally')) {
+    act({ type: 'garrison-order', player: me, order: 'assault', target });
+    return;
+  }
+  act({ type: 'launch', player: me, target });
+}
+function rallyGarrison() {
+  if (me < 0 || paused || !config.garrisons?.localDefenders) return;
+  const mode = match.state.spirits[me]?.mode;
+  if (mode === 'cursor' && hover) {
+    act({ type: 'garrison-order', player: me, order: 'rally', ...hover });
+  } else {
+    act({ type: 'garrison-order', player: me, order: 'rally' });
+  }
+}
+function recallGarrison() {
+  if (me < 0 || paused || !config.garrisons?.localDefenders) return;
+  act({ type: 'garrison-order', player: me, order: 'defend' });
+}
+function assaultGarrison() {
+  if (me < 0 || paused || target < 0 || !config.garrisons?.localDefenders) return;
+  act({ type: 'garrison-order', player: me, order: 'assault', target });
 }
 const cellIndex = (c: Cell) => c.y * match.state.width + c.x;
 /** Walking, you build within reach: on the pointed cell if it is in reach, else where you stand. */
@@ -678,6 +702,9 @@ function togglePause() {
 $('pause').onclick = togglePause;
 $('sell').onclick = () => say('Point at one of your buildings and press X.');
 $('launch').onclick = launch;
+$('garrison-rally').onclick = rallyGarrison;
+$('garrison-recall').onclick = recallGarrison;
+$('garrison-assault').onclick = assaultGarrison;
 $('match-report').onclick = async () => {
   const report = JSON.stringify({ ...match.replay(__BUILD__), fingerprint: fingerprint(match.state) });
   try { await navigator.clipboard.writeText(report); $('match-note').textContent = 'Bug report copied. Paste it into a new GitHub issue.'; }
@@ -779,7 +806,11 @@ addEventListener('keydown', (e) => {
   if (key === ' ') { e.preventDefault(); launch(); }
   if (key === 't') cycleTarget();
   if (key === 'p' && !e.repeat) togglePause();
-  if (key === 'r' && !e.repeat) restart();
+  if (key === 'h' && !e.repeat && config.garrisons?.localDefenders) recallGarrison();
+  if (key === 'r' && !e.repeat) {
+    if (config.garrisons?.localDefenders) rallyGarrison();
+    else restart();
+  }
   const card = kitCards()[Number(key) - 1];
   if (card) selected = card.id;
 });
@@ -808,6 +839,13 @@ function react(events: GameEvent[], wasAlive: boolean) {
   view.show(events);
   const why = reasons();
   for (const e of events) if (e.type === 'refused' && human(e.action.player)) say(local ? `${name(e.action.player)} · ${why[e.reason]}` : why[e.reason]);
+  for (const e of events) {
+    if (e.type !== 'garrison-order' || !human(e.player)) continue;
+    const troopsWord = `${e.count} defender${e.count === 1 ? '' : 's'}`;
+    if (e.order === 'rally') say(`Rallied ${troopsWord}.`, 1.8);
+    else if (e.order === 'defend') say(`Recalled ${troopsWord} to station.`, 1.8);
+    else if (e.order === 'assault' && e.target !== undefined) say(`Sent ${troopsWord} to assault ${name(e.target)}.`, 1.8);
+  }
   for (const e of events) {
     if (e.type !== 'machine') continue;
     const label = config.content.machines[config.map.machines![e.machine].kind].label;
