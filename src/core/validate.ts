@@ -119,6 +119,7 @@ export function problems(config: Config): string[] {
       };
       inRange('localCapacity', 1, 20);
       inRange('guardRadius', 500, 10_000);
+      if (g.rallyRadius !== undefined) inRange('rallyRadius', 500, 20_000);
       inRange('meleeDamage', 1, 1_000);
       inRange('meleeTicks', 1, 600);
     }

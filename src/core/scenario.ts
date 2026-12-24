@@ -85,6 +85,7 @@ export const fireMechanicBounds = {
 export const garrisonMechanicBounds = {
   localCapacity: [1, 20],
   guardRadius: [500, 10_000],
+  rallyRadius: [500, 20_000],
   meleeDamage: [1, 1_000],
   meleeTicks: [1, 600],
 } as const;
@@ -140,6 +141,7 @@ export const mechanicRegistry = {
         localDefenders: true,
         localCapacity: true,
         guardRadius: true,
+        rallyRadius: true,
         meleeDamage: true,
         meleeTicks: true,
         consumeCapacityWhileDeployed: true,
@@ -156,7 +158,7 @@ export const mechanicRegistry = {
       if (typeof fields.consumeCapacityWhileDeployed !== 'boolean') {
         throw new Error(`${where}.consumeCapacityWhileDeployed must be true or false.`);
       }
-      return {
+      const out: GarrisonMechanicConfig = {
         spawnOrigin: fields.spawnOrigin,
         deploymentPolicy: fields.deploymentPolicy,
         localDefenders: fields.localDefenders,
@@ -166,6 +168,10 @@ export const mechanicRegistry = {
         meleeTicks: requireInt(fields.meleeTicks, garrisonMechanicBounds.meleeTicks, `${where}.meleeTicks`),
         consumeCapacityWhileDeployed: fields.consumeCapacityWhileDeployed,
       };
+      if (Object.hasOwn(fields, 'rallyRadius')) {
+        out.rallyRadius = requireInt(fields.rallyRadius, garrisonMechanicBounds.rallyRadius, `${where}.rallyRadius`);
+      }
+      return out;
     },
   },
   embodiment: {

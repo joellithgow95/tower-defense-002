@@ -139,6 +139,7 @@ export interface FireMechanicConfig {
 }
 export type GarrisonSpawnOrigin = 'castle' | 'spawner';
 export type GarrisonDeploymentPolicy = 'manual' | 'auto';
+export type GarrisonOrder = 'defend' | 'rally' | 'assault';
 export type TroopRole = 'march' | 'defend' | 'rally';
 /** Deterministic parameters for the opt-in local troop spawning & defensive garrisons mechanic. */
 export interface GarrisonMechanicConfig {
@@ -152,6 +153,8 @@ export interface GarrisonMechanicConfig {
   localCapacity: number;
   /** Thousandths of a cell (500..10_000): radius around the home spawner where defenders engage hostiles. */
   guardRadius: number;
+  /** Thousandths of a cell (500..20_000): radius around the rally anchor for recruiting defenders; defaults to guardRadius. */
+  rallyRadius?: number;
   /** Whole number 1..1_000: melee damage per strike in 1v1 troop combat. */
   meleeDamage: number;
   /** Whole number 1..600: ticks between melee strikes. */
@@ -209,7 +212,9 @@ export type Action =
   /** Strike the nearest hostile troop within avatar `attackRange` while embodied. */
   | { type: 'avatar-attack'; player: Player }
   /** Activate the scenario's configured embodied avatar ability (e.g. 'ignite'). */
-  | { type: 'avatar-ability'; player: Player; x?: number; y?: number };
+  | { type: 'avatar-ability'; player: Player; x?: number; y?: number }
+  /** Issue a mobilization order (defend, rally, assault) to local garrison defenders. */
+  | { type: 'garrison-order'; player: Player; order: GarrisonOrder; x?: number; y?: number; target?: Player };
 
 export type SpiritMode = 'walk' | 'cursor' | 'embodied';
 export type AvatarStatus = 'active' | 'suspended' | 'dead';
@@ -269,6 +274,8 @@ export interface Troop {
   homeTowerUid?: number;
   role?: TroopRole;
   stationCell?: number;
+  rallyCell?: number;
+  rallyFollow?: 'avatar' | 'spirit';
   engagedWith?: number | null;
   meleeTimer?: number;
 }
@@ -300,6 +307,8 @@ export type GameEvent =
   | { type: 'fire'; kind: 'destroyed'; uid: number; cell: number; player: Player }
   /** A melee blow landed in 1v1 troop combat (when local defensive garrisons are enabled). */
   | { type: 'melee'; attacker: number; target: number; x: number; y: number }
+  /** A garrison mobilization order was executed (when local defensive garrisons are enabled). */
+  | { type: 'garrison-order'; player: Player; order: GarrisonOrder; count: number; cell?: number; target?: Player }
   /** An embodied avatar struck an enemy troop. */
   | { type: 'avatar-attack'; player: Player; target: number; x: number; y: number }
   /** An embodied avatar activated its scenario ability. */

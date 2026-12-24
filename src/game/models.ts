@@ -253,6 +253,60 @@ export const troopModel = (id: string, player: Player, theme = defaultModelTheme
   return g;
 };
 
+const ARMOR_DARK = 0x46515f, VISOR = 0x222933, BLADE = 0xe6eef6, GOLD = 0xffd166;
+const SUSPENDED_STEEL = 0x7b8591, SUSPENDED_BLADE = 0x8c96a3;
+
+/**
+ * Presentation-only embodied avatar model (docs/gameplay/embodiment.md).
+ * Active: tall champion silhouette with cape, pauldrons, crest, blade and glowing lantern in player colour.
+ * Suspended: collapsed resting form on the ground marking the avatar's physical location while in spirit view.
+ */
+export function avatarModel(player: Player, status: 'active' | 'suspended') {
+  const g = new THREE.Group();
+  const color = PLAYER_COLORS[player];
+  if (status === 'active') {
+    // Armored lower greaves and skirt.
+    part(g, tube(0.24, 0.30, 0.34, 6), ARMOR_DARK, 0, 0.17, 0);
+    // Broad armored torso.
+    part(g, box(0.46, 0.44, 0.34), STEEL, 0, 0.54, 0);
+    // Player-coloured pauldrons visible from overhead and close third-person angles.
+    part(g, box(0.18, 0.18, 0.28), color, -0.30, 0.68, 0);
+    part(g, box(0.18, 0.18, 0.28), color, 0.30, 0.68, 0);
+    // Flowing cape in player colour.
+    const cape = part(g, box(0.46, 0.58, 0.08), color, 0, 0.44, 0.23);
+    cape.rotation.x = 0.24;
+    // Helmet, dark forward visor (-z), and prominent player-coloured crest.
+    part(g, box(0.28, 0.26, 0.28), STEEL, 0, 0.92, 0);
+    part(g, box(0.24, 0.07, 0.05), VISOR, 0, 0.92, -0.14);
+    part(g, box(0.09, 0.26, 0.36), color, 0, 1.15, 0.04);
+    part(g, cone(0.16, 0.18, 6), color, 0, 1.24, 0.02);
+    // Glowing chest core and left-hand lantern in player colour.
+    spiritLight(g, color, 0.56, 0.22, 0.24);
+    let lanternMat = spiritMaterials.get(color);
+    if (!lanternMat) spiritMaterials.set(color, (lanternMat = new THREE.MeshBasicMaterial({ color })));
+    const lantern = new THREE.Mesh(geo('avatar-lantern', () => new THREE.OctahedronGeometry(0.12, 0)), lanternMat);
+    lantern.position.set(-0.34, 0.52, -0.16);
+    g.add(lantern);
+    // Right-hand champion blade angled forward.
+    part(g, box(0.07, 0.16, 0.07), WOOD, 0.36, 0.48, -0.12);
+    part(g, box(0.18, 0.06, 0.08), GOLD, 0.36, 0.56, -0.15);
+    const blade = part(g, box(0.06, 0.66, 0.11), BLADE, 0.36, 0.86, -0.22);
+    blade.rotation.x = -0.24;
+    return g;
+  }
+  // Suspended: collapsed/resting form on the ground in player colour so its physical position stays legible.
+  part(g, tube(0.36, 0.44, 0.10, 7), color, 0, 0.05, 0);
+  const torso = part(g, box(0.42, 0.20, 0.32), SUSPENDED_STEEL, 0, 0.17, 0.02);
+  torso.rotation.set(0.34, 0, 0.16);
+  const helm = part(g, box(0.24, 0.20, 0.24), SUSPENDED_STEEL, 0.04, 0.26, -0.16);
+  helm.rotation.x = 0.48;
+  const crest = part(g, box(0.08, 0.12, 0.24), color, 0.04, 0.36, -0.12);
+  crest.rotation.x = 0.48;
+  const restingBlade = part(g, box(0.06, 0.05, 0.54), SUSPENDED_BLADE, 0.34, 0.04, -0.04);
+  restingBlade.rotation.y = 0.26;
+  return g;
+}
+
 export function castleModel(player: Player) {
   const g = new THREE.Group();
   part(g, box(0.8, 0.7, 0.8), STONE, 0, 0.35, 0);

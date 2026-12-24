@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
+import { createBot } from '../src/core/bot';
 import { content, defaultMatchSettings, gameRules, modes } from '../src/core/config';
 import { blockedCells, cellCosts, distances } from '../src/core/grid';
 import { configFor, defaultChoice, defaultConfig, maps } from '../src/core/maps';
 import { Match, fingerprint, runReplay } from '../src/core/match';
 import { SCENARIO_VERSION, parseScenarioManifest, resolveScenarioConfig } from '../src/core/scenario';
-import { configForScenario } from '../src/core/scenarios';
+import { configForScenario, isScenario, scenarioIds, scenarioProblems, scenarioTheme } from '../src/core/scenarios';
 import { CELL, avatarAttackTarget, avatarIgniteTarget, createMatch, isAvatarTargetable, step } from '../src/core/sim';
 import type { Action, Config, EmbodimentMechanicConfig, FireMechanicConfig, GameEvent, MapDef } from '../src/core/types';
 import { problems } from '../src/core/validate';
@@ -747,6 +748,168 @@ describe('embodiment mechanic: online lockstep sync, RoomCore cleaning and v5 re
   });
 });
 
+describe('avatar-breach scenario pack: validation, bots, v5 replay and full combined sync', () => {
+  it('discovers and validates avatar-breach with fire, garrisons, embodiment and stone firebreak theme', () => {
+    expect(scenarioIds).toContain('avatar-breach');
+    expect(isScenario('avatar-breach')).toBe(true);
+    expect(scenarioProblems()).toEqual([]);
+
+    const cfg = configForScenario('avatar-breach', { map: 'rocky-pass', mode: 'duel' });
+    expect(problems(cfg)).toEqual([]);
+    expect(cfg.scenario).toEqual({ id: 'avatar-breach', version: 1 });
+    expect(cfg.content.towers.archer).toMatchObject({ material: 'wood', health: 12 });
+    expect(cfg.content.towers.barracks).toMatchObject({ material: 'wood', health: 18 });
+    expect(cfg.content.towers.knight_hall).toMatchObject({ material: 'wood', health: 24 });
+    expect(cfg.content.towers.breach_stone_tower).toEqual({
+      label: 'Stone Tower',
+      kind: 'shooter',
+      cost: 35,
+      range: 2500,
+      fireTicks: 48,
+      damage: 2,
+      material: 'stone',
+      health: 40,
+    });
+    expect(cfg.content.spirits.wisp.kit).toEqual(['archer', 'breach_stone_tower', 'barracks']);
+    expect(cfg.content.spirits.mire.kit).toEqual(['archer', 'breach_stone_tower', 'knight_hall']);
+    expect(cfg.fire).toEqual({
+      ignitionTick: 3600,
+      ignitionIntervalTicks: 1800,
+      telegraphTicks: 180,
+      spreadTicks: 120,
+      burnTickInterval: 60,
+      burnDamage: 2,
+    });
+    expect(cfg.garrisons).toEqual({
+      spawnOrigin: 'spawner',
+      deploymentPolicy: 'manual',
+      localDefenders: true,
+      localCapacity: 3,
+      guardRadius: 2500,
+      rallyRadius: 4000,
+      meleeDamage: 2,
+      meleeTicks: 30,
+      consumeCapacityWhileDeployed: true,
+    });
+    expect(cfg.embodiment).toEqual({
+      maxHealth: 40,
+      moveSpeedPercent: 100,
+      attackDamage: 5,
+      attackRange: 1500,
+      attackCooldownTicks: 30,
+      respawnTicks: 1800,
+      suspendedTargetable: false,
+      ability: 'ignite',
+      abilityCooldownTicks: 300,
+      abilityRange: 1500,
+    });
+    expect(scenarioTheme('avatar-breach')).toEqual({
+      towers: { breach_stone_tower: 'square-watchtower' },
+    });
+  });
+
+  it('plays a deterministic avatar-breach bot match and reproduces its exact fingerprint via v5 replay', () => {
+    const cfg = configForScenario('avatar-breach', { map: 'rocky-pass', mode: 'duel' });
+    const match = new Match(cfg);
+    const bots = [createBot(0, 11), createBot(1, 1011)];
+    while (match.state.tick < 60 * 90 && match.state.winner === null) {
+      match.step(bots.flatMap((b) => b(match.state, cfg)));
+    }
+    expect(match.state.tick).toBeGreaterThan(0);
+    const fp = fingerprint(match.state);
+    const replay = JSON.parse(JSON.stringify(match.replay()));
+    expect(replay.version).toBe(5);
+    expect(replay.config.scenario).toEqual({ id: 'avatar-breach', version: 1 });
+    expect(replay.config.embodiment).toEqual(cfg.embodiment);
+    expect(replay.config.garrisons).toEqual(cfg.garrisons);
+    expect(replay.config.fire).toEqual(cfg.fire);
+    expect(fingerprint(runReplay(replay))).toBe(fp);
+  });
+
+  it('synchronizes avatar-breach across 2 clients + reconnect + spectator through embodiment, rally, ignite, fire breach and respawn', () => {
+    let seed = 109;
+    const rng = () => ((seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31);
+    const room = new RoomCore(rng);
+
+    class FakeBrowser {
+      inbox: ServerMessage[] = [];
+      game: Lockstep | null = null;
+      desync = false;
+      events: GameEvent[] = [];
+      constructor(readonly id: string) {}
+      connect() { room.join(this.id, this.id, 'test', (m) => this.inbox.push(structuredClone(m))); }
+      send(m: ClientMessage) { room.receive(this.id, structuredClone(m)); }
+      catchUp() {
+        for (const m of this.inbox.splice(0)) {
+          if (m.t === 'start') {
+            const cfg = configForScenario(m.scenario, m, m.settings);
+            // Keep respawn quick enough for a deterministic end-to-end breach + respawn check within the test turn budget.
+            cfg.embodiment = { ...cfg.embodiment!, maxHealth: 6, respawnTicks: 90 };
+            this.game = new Lockstep(m, cfg);
+          }
+          if (m.t === 'turn') this.game?.receive(m);
+          if (m.t === 'desync') this.desync = true;
+        }
+        for (let r = this.game?.step(); r; r = this.game!.step()) {
+          this.events.push(...r.events);
+          if (r.report) this.send({ t: 'fingerprint', ...r.report });
+        }
+      }
+    }
+
+    const [a, b, spectator] = ['a', 'b', 'c'].map((id) => new FakeBrowser(id));
+    a.connect();
+    b.connect();
+    a.send({ t: 'setup', scenario: 'avatar-breach', map: 'rocky-pass', mode: 'duel' });
+    a.send({ t: 'start' });
+
+    for (let turn = 0; turn < 560; turn++) {
+      // Wait for starting barracks to train local defenders (~240 ticks = 40 turns), build wooden archer on P1 side.
+      if (turn === 5) {
+        b.send({ t: 'action', action: { type: 'spirit-mode', player: 1, mode: 'cursor' } });
+        b.send({ t: 'action', action: { type: 'build', player: 1, tower: 'archer', x: 18, y: 5 } });
+      }
+      if (turn === 50) {
+        // Player 0 embodies, rallies local defenders behind the avatar, and marches east toward Player 1's wooden archer at (18, 5).
+        a.send({ t: 'action', action: { type: 'spirit-mode', player: 0, mode: 'embodied' } });
+        a.send({ t: 'action', action: { type: 'garrison-order', player: 0, order: 'rally' } });
+        a.send({ t: 'action', action: { type: 'spirit-move', player: 0, x: 1, y: 0 } });
+      }
+      if (turn === 60) {
+        // Player 1 sends local defenders to assault so embodied avatar and rallied squad clash along the lane.
+        b.send({ t: 'action', action: { type: 'garrison-order', player: 1, order: 'assault', target: 0 } });
+      }
+      if (turn >= 70 && turn <= 160 && turn % 4 === 0) {
+        a.send({ t: 'action', action: { type: 'avatar-attack', player: 0 } });
+        a.send({ t: 'action', action: { type: 'avatar-ability', player: 0, x: 18, y: 5 } });
+      }
+      room.turn();
+      a.catchUp();
+      if (turn < 240 || turn > 280) b.catchUp();
+      if (turn === 240) { room.leave('b'); b.inbox = []; b.game = null; }
+      if (turn === 280) b.connect();
+      if (turn === 360) spectator.connect();
+      if (turn >= 360) spectator.catchUp();
+    }
+    for (const browser of [a, b, spectator]) browser.catchUp();
+
+    expect(a.events.some((e) => e.type === 'garrison-order' && e.order === 'rally')).toBe(true);
+    expect(a.events.some((e) => e.type === 'avatar-ability' && e.ability === 'ignite')).toBe(true);
+    expect(a.events.some((e) => e.type === 'fire' && e.kind === 'destroyed')).toBe(true);
+    expect(a.events.some((e) => e.type === 'avatar-death' && e.player === 0)).toBe(true);
+    expect(a.events.some((e) => e.type === 'avatar-respawn' && e.player === 0)).toBe(true);
+
+    const fp = fingerprint(a.game!.match.state);
+    expect(fingerprint(b.game!.match.state)).toBe(fp);
+    expect(fingerprint(spectator.game!.match.state)).toBe(fp);
+    expect(a.desync || b.desync || spectator.desync).toBe(false);
+
+    const replay = JSON.parse(JSON.stringify(a.game!.match.replay()));
+    expect(replay.version).toBe(5);
+    expect(fingerprint(runReplay(replay))).toBe(fp);
+  });
+});
+
 describe('zero impact on default scenario and legacy replays', () => {
   it('adds no extra keys to default Config, State, or Spirit, refuses embodied actions cleanly, and preserves 00abcb25', () => {
     const legacy: Config = { map: maps[defaultChoice.map], rules: gameRules, content, teams: [...modes.duel.teams] };
@@ -758,6 +921,7 @@ describe('zero impact on default scenario and legacy replays', () => {
     expect('embodiment' in defaultScenarioCfg).toBe(false);
     expect('embodiment' in configForScenario('stronghold-trial', { map: 'rocky-pass', mode: 'duel' })).toBe(false);
     expect('embodiment' in configForScenario('woodland-siege', { map: 'rocky-pass', mode: 'duel' })).toBe(false);
+    expect('embodiment' in configForScenario('garrison-outpost', { map: 'rocky-pass', mode: 'duel' })).toBe(false);
 
     const s = createMatch(defaultScenarioCfg);
     for (const sp of s.spirits) {

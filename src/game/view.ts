@@ -5,7 +5,7 @@ import type { Config, GameEvent, Player, State } from '../core/types';
 
 /** A player this screen controls, and where its wisp is pointing (null while walking or idle). */
 export type LocalSpirit = { player: Player; wisp: { x: number; y: number } | null };
-import { PLAYER_COLORS, type ModelTheme, defaultModelTheme, castleModel, rockModel, shallowFoundationModel, sluiceLeaf, sluiceWheel, spiritModel, terrainModel, towerFireOverlay, towerModel, troopModel } from './models';
+import { PLAYER_COLORS, type ModelTheme, defaultModelTheme, avatarModel, castleModel, rockModel, shallowFoundationModel, sluiceLeaf, sluiceWheel, spiritModel, terrainModel, towerFireOverlay, towerModel, troopModel } from './models';
 
 export function createView(canvas: HTMLCanvasElement, initialTheme: ModelTheme = defaultModelTheme) {
   let theme: ModelTheme = initialTheme;
@@ -25,11 +25,21 @@ export function createView(canvas: HTMLCanvasElement, initialTheme: ModelTheme =
   let board = new THREE.Group();
   scene.add(board);
   const towers = new Map<number, { model: THREE.Group; ruined: boolean; fire: ReturnType<typeof towerFireOverlay> }>();
-  const troops = new Map<number, { model: THREE.Group; bar: THREE.Mesh }>();
+  const troops = new Map<number, { model: THREE.Group; bar: THREE.Mesh; ring: THREE.Mesh }>();
   let effects: { mesh: THREE.Mesh; age: number; life: number; update: (p: number) => void }[] = [];
   let size = { width: 1, height: 1 };
   let spirits: { walk: THREE.Group; cursor: THREE.Group; reach: THREE.Mesh }[] = [];
+  let avatars: { active: THREE.Group; suspended: THREE.Group; bar: THREE.Mesh; attackRange: THREE.Mesh }[] = [];
   const reachGeometry = new THREE.RingGeometry(0.95, 1, 48);
+  const avatarBarGeometry = new THREE.BoxGeometry(0.65, 0.08, 0.08);
+  const troopRingGeometry = new THREE.RingGeometry(0.24, 0.34, 20);
+  const defendRingMaterial = new THREE.MeshBasicMaterial({ color: 0x6ec6ff, transparent: true, opacity: 0.75, depthWrite: false });
+  const rallyRingMaterial = new THREE.MeshBasicMaterial({ color: 0xffb703, transparent: true, opacity: 0.85, depthWrite: false });
+  const overheadPos = new THREE.Vector3();
+  const overheadLook = new THREE.Vector3(0, 0, 0);
+  const cameraLook = new THREE.Vector3(0, 0, 0);
+  const desiredPos = new THREE.Vector3();
+  const desiredLook = new THREE.Vector3();
 
   const cursorGeometry = new THREE.PlaneGeometry(0.96, 0.96);
   const rangeGeometry = new THREE.RingGeometry(0.97, 1, 64);
@@ -79,6 +89,9 @@ export function createView(canvas: HTMLCanvasElement, initialTheme: ModelTheme =
       camera.updateMatrixWorld();
       if (corners.every((c) => { const p = c.clone().project(camera); return Math.abs(p.x) < 0.97 && Math.abs(p.y) < 0.76; })) break;
     }
+    overheadPos.copy(camera.position);
+    overheadLook.set(0, 0, 0);
+    cameraLook.copy(overheadLook);
   }
 
   function reset(state: State, cfg: Config, nextTheme?: ModelTheme) {
@@ -155,6 +168,21 @@ export function createView(canvas: HTMLCanvasElement, initialTheme: ModelTheme =
       board.add(walk, cursor, reach);
       return { walk, cursor, reach };
     });
+    avatars = cfg.embodiment
+      ? state.spirits.map((_, player) => {
+          const active = avatarModel(player, 'active');
+          const suspended = avatarModel(player, 'suspended');
+          const bar = new THREE.Mesh(avatarBarGeometry, new THREE.MeshBasicMaterial({ color: 0x8dff70 }));
+          const attackRange = new THREE.Mesh(
+            reachGeometry,
+            new THREE.MeshBasicMaterial({ color: PLAYER_COLORS[player], transparent: true, opacity: 0.42, depthWrite: false }),
+          );
+          attackRange.rotation.x = -Math.PI / 2;
+          active.visible = suspended.visible = bar.visible = attackRange.visible = false;
+          board.add(active, suspended, bar, attackRange);
+          return { active, suspended, bar, attackRange };
+        })
+      : [];
     frame();
   }
 
@@ -165,6 +193,9 @@ export function createView(canvas: HTMLCanvasElement, initialTheme: ModelTheme =
   const arrowGeometry = new THREE.BoxGeometry(0.06, 0.06, 0.3);
   const puffGeometry = new THREE.DodecahedronGeometry(0.2, 0);
   const scorchGeometry = new THREE.CircleGeometry(0.45, 10);
+  const meleeSparkGeometry = new THREE.OctahedronGeometry(0.11, 0);
+  const avatarSlashGeometry = new THREE.RingGeometry(0.18, 0.44, 14);
+  const avatarRingGeometry = new THREE.RingGeometry(0.32, 0.48, 24);
 
   function show(events: GameEvent[]) {
     for (const e of events) {
@@ -173,6 +204,15 @@ export function createView(canvas: HTMLCanvasElement, initialTheme: ModelTheme =
         const from = new THREE.Vector3(); place(mesh, e.from); from.copy(mesh.position).setY(1);
         const to = new THREE.Vector3(worldX(e.x / CELL), 0.3, worldZ(e.y / CELL));
         addEffect(mesh, 0.12, (p) => { mesh.position.lerpVectors(from, to, p); mesh.lookAt(to); });
+      } else if (e.type === 'melee') {
+        const spark = new THREE.Mesh(meleeSparkGeometry, new THREE.MeshBasicMaterial({ color: 0xffe066, transparent: true }));
+        spark.position.set(worldX(e.x / CELL), 0.42, worldZ(e.y / CELL));
+        addEffect(spark, 0.16, (p) => {
+          spark.position.y = 0.42 + p * 0.25;
+          spark.rotation.y = p * Math.PI * 2;
+          spark.scale.setScalar(1.2 - p * 0.7);
+          (spark.material as THREE.MeshBasicMaterial).opacity = 1 - p;
+        });
       } else if (e.type === 'death') {
         const mesh = new THREE.Mesh(puffGeometry, new THREE.MeshBasicMaterial({ color: PLAYER_COLORS[e.player], transparent: true }));
         mesh.position.set(worldX(e.x / CELL), 0.3, worldZ(e.y / CELL));
@@ -193,6 +233,49 @@ export function createView(canvas: HTMLCanvasElement, initialTheme: ModelTheme =
           embers.position.y = 0.45 + p * 0.85;
           embers.scale.setScalar(1.1 + p * 1.4);
           (embers.material as THREE.MeshBasicMaterial).opacity = 1 - p;
+        });
+      } else if (e.type === 'avatar-attack') {
+        const slash = new THREE.Mesh(avatarSlashGeometry, new THREE.MeshBasicMaterial({ color: 0xfff3b0, transparent: true, side: THREE.DoubleSide, depthWrite: false }));
+        slash.position.set(worldX(e.x / CELL), 0.52, worldZ(e.y / CELL));
+        slash.rotation.x = -Math.PI / 2;
+        addEffect(slash, 0.22, (p) => {
+          slash.scale.setScalar(0.8 + p * 1.1);
+          slash.rotation.z = p * Math.PI * 1.5;
+          (slash.material as THREE.MeshBasicMaterial).opacity = 1 - p;
+        });
+      } else if (e.type === 'avatar-ability') {
+        const burst = new THREE.Mesh(puffGeometry, new THREE.MeshBasicMaterial({ color: 0xff6b2b, transparent: true }));
+        place(burst, e.cell);
+        burst.position.y = 0.55;
+        addEffect(burst, 0.45, (p) => {
+          burst.position.y = 0.55 + p * 0.9;
+          burst.scale.setScalar(1.0 + p * 1.6);
+          (burst.material as THREE.MeshBasicMaterial).opacity = 1 - p;
+        });
+        const ring = new THREE.Mesh(avatarRingGeometry, new THREE.MeshBasicMaterial({ color: 0xffb703, transparent: true, side: THREE.DoubleSide, depthWrite: false }));
+        place(ring, e.cell);
+        ring.rotation.x = -Math.PI / 2;
+        ring.position.y = 0.1;
+        addEffect(ring, 0.4, (p) => {
+          ring.scale.setScalar(0.9 + p * 1.3);
+          (ring.material as THREE.MeshBasicMaterial).opacity = 0.9 * (1 - p);
+        });
+      } else if (e.type === 'avatar-death') {
+        const puff = new THREE.Mesh(puffGeometry, new THREE.MeshBasicMaterial({ color: PLAYER_COLORS[e.player], transparent: true }));
+        puff.position.set(worldX(e.x / CELL), 0.45, worldZ(e.y / CELL));
+        addEffect(puff, 0.55, (p) => {
+          puff.position.y = 0.45 + p * 0.7;
+          puff.scale.setScalar(1.2 + p * 2.0);
+          (puff.material as THREE.MeshBasicMaterial).opacity = 1 - p;
+        });
+      } else if (e.type === 'avatar-respawn') {
+        const ring = new THREE.Mesh(avatarRingGeometry, new THREE.MeshBasicMaterial({ color: PLAYER_COLORS[e.player], transparent: true, side: THREE.DoubleSide, depthWrite: false }));
+        ring.position.set(worldX(e.x / CELL), 0.12, worldZ(e.y / CELL));
+        ring.rotation.x = -Math.PI / 2;
+        addEffect(ring, 0.65, (p) => {
+          ring.position.y = 0.12 + p * 1.35;
+          ring.scale.setScalar(0.85 + p * 0.9);
+          (ring.material as THREE.MeshBasicMaterial).opacity = 0.95 * (1 - p);
         });
       }
     }
@@ -274,11 +357,74 @@ export function createView(canvas: HTMLCanvasElement, initialTheme: ModelTheme =
     });
   }
 
+  /** Presentation-only embodied avatars: active champion, suspended resting body, HP bar and local attack range ring. */
+  function drawAvatars(state: State, cfg: Config, me: Player | null) {
+    if (!cfg.embodiment) return;
+    const now = performance.now();
+    state.spirits.forEach((sp, p) => {
+      const v = avatars[p];
+      const av = sp.avatar;
+      if (!v || !av) return;
+      const standing = alive(state, p) && av.status !== 'dead';
+      const ax = worldX(av.x / CELL), az = worldZ(av.y / CELL);
+      const base = state.bases[p];
+      const onCastle = Math.abs(av.x - (base % state.width) * CELL) < CELL / 2 && Math.abs(av.y - Math.floor(base / state.width) * CELL) < CELL / 2;
+      const baseY = onCastle ? 0.72 : 0;
+
+      const isActive = standing && av.status === 'active';
+      const isSuspended = standing && av.status === 'suspended';
+      v.active.visible = isActive;
+      v.suspended.visible = isSuspended;
+      if (isActive) {
+        const moving = sp.mode === 'embodied' && (sp.dx !== 0 || sp.dy !== 0);
+        const bob = moving ? Math.abs(Math.sin(now / 95 + p)) * 0.07 : 0;
+        v.active.position.set(ax, baseY + bob, az);
+        if (moving) v.active.rotation.y = Math.atan2(-sp.dx, -sp.dy);
+      } else if (isSuspended) {
+        v.suspended.position.set(ax, baseY, az);
+      }
+      const showBar = standing && av.hp < cfg.embodiment!.maxHealth;
+      v.bar.visible = showBar;
+      if (showBar) {
+        v.bar.position.set(ax, baseY + (isActive ? 1.55 : 0.72), az);
+        v.bar.scale.x = Math.max(0.01, Math.min(1, av.hp / cfg.embodiment!.maxHealth));
+      }
+      v.attackRange.visible = isActive && me !== null && p === me;
+      if (v.attackRange.visible) {
+        v.attackRange.position.set(ax, 0.06, az);
+        v.attackRange.scale.setScalar(cfg.embodiment!.attackRange / 1000);
+      }
+    });
+  }
+
+  /** Presentation-only camera glide between framed overhead view and close third-person follow while embodied. */
+  function updateCamera(state: State, cfg: Config, seconds: number, me: Player | null) {
+    if (!cfg.embodiment) return;
+    const sp = me !== null && me >= 0 ? state.spirits[me] : undefined;
+    const embodied = !!sp && alive(state, me!) && sp.mode === 'embodied' && sp.avatar?.status === 'active';
+    if (embodied) {
+      const ax = worldX(sp.avatar!.x / CELL), az = worldZ(sp.avatar!.y / CELL);
+      desiredPos.set(ax, 4.6, az + 6.0);
+      desiredLook.set(ax, 0.55, az);
+    } else {
+      desiredPos.copy(overheadPos);
+      desiredLook.copy(overheadLook);
+    }
+    const alpha = seconds > 0 ? 1 - Math.exp(-8 * seconds) : 0;
+    if (alpha > 0) {
+      camera.position.lerp(desiredPos, alpha);
+      cameraLook.lerp(desiredLook, alpha);
+      camera.lookAt(cameraLook);
+    }
+  }
+
   function draw(state: State, cfg: Config, seconds: number, me: Player | null, locals: LocalSpirit[] = []) {
     drawTerrain(state);
     drawSluices(state, cfg);
     drawLand(state, cfg, me);
     drawSpirits(state, cfg, locals);
+    drawAvatars(state, cfg, me);
+    updateCamera(state, cfg, seconds, me);
     const liveTowers = new Set(state.towers.map((t) => t.uid));
     for (const [uid, v] of towers) if (!liveTowers.has(uid)) { board.remove(v.model); towers.delete(uid); }
     const terrainKinds = Object.keys(cfg.content.terrain);
@@ -323,16 +469,35 @@ export function createView(canvas: HTMLCanvasElement, initialTheme: ModelTheme =
         const bar = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.05, 0.05), new THREE.MeshBasicMaterial({ color: 0x8dff70 }));
         bar.position.y = 0.95;
         model.add(bar);
+        const ring = new THREE.Mesh(troopRingGeometry, defendRingMaterial);
+        ring.rotation.x = -Math.PI / 2;
+        ring.position.y = 0.03;
+        ring.visible = false;
+        model.add(ring);
         board.add(model);
-        troops.set(t.uid, (v = { model, bar }));
+        troops.set(t.uid, (v = { model, bar, ring }));
       }
       const p = troopPosition(state, t);
-      v.model.position.set(worldX(p.x / CELL), Math.abs(Math.sin(performance.now() / 110 + t.uid)) * 0.05, worldZ(p.y / CELL));
+      const bob = Math.abs(Math.sin(now / 110 + t.uid)) * 0.05;
+      v.model.position.set(worldX(p.x / CELL), bob, worldZ(p.y / CELL));
       v.model.rotation.y = Math.atan2((t.to % state.width) - (t.from % state.width), Math.floor(t.to / state.width) - Math.floor(t.from / state.width));
       v.bar.rotation.y = -v.model.rotation.y;
       const full = troopHealth(state, cfg, t.player, t.id);
       v.bar.scale.x = Math.min(1, t.hp / full);
       v.bar.visible = t.hp < full;
+      if (t.role === 'defend') {
+        v.ring.visible = true;
+        v.ring.material = defendRingMaterial;
+        v.ring.position.y = 0.03 - bob;
+        v.ring.scale.setScalar(1);
+      } else if (t.role === 'rally') {
+        v.ring.visible = true;
+        v.ring.material = rallyRingMaterial;
+        v.ring.position.y = 0.03 - bob;
+        v.ring.scale.setScalar(1 + Math.sin(now / 150 + t.uid) * 0.08);
+      } else {
+        v.ring.visible = false;
+      }
     }
     effects = effects.filter((e) => {
       e.age += seconds;

@@ -243,5 +243,21 @@ function cleanAction(a: Action, player: number): Action | null {
     const x = int(a.x), y = int(a.y);
     return x === null || y === null ? null : { type: 'avatar-ability', player, x, y };
   }
+  if (a.type === 'garrison-order') {
+    if (a.order !== 'defend' && a.order !== 'rally' && a.order !== 'assault') return null;
+    const out: Extract<Action, { type: 'garrison-order' }> = { type: 'garrison-order', player, order: a.order };
+    if (a.x !== undefined || a.y !== undefined) {
+      const x = int(a.x), y = int(a.y);
+      if (x === null || y === null) return null;
+      out.x = x;
+      out.y = y;
+    }
+    if (a.target !== undefined) {
+      const target = int(a.target);
+      if (target === null) return null;
+      out.target = target;
+    }
+    return out;
+  }
   return null;
 }

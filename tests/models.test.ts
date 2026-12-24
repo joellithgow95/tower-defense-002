@@ -4,7 +4,7 @@ import { createBot } from '../src/core/bot';
 import { defaultConfig } from '../src/core/maps';
 import { Match, fingerprint } from '../src/core/match';
 import { configForScenario, scenarioTheme } from '../src/core/scenarios';
-import { PLAYER_COLORS, defaultModelTheme, modelThemeFor, resolveModelTheme, spiritModel, towerModel, troopModel, type ModelTheme } from '../src/game/models';
+import { PLAYER_COLORS, avatarModel, defaultModelTheme, modelThemeFor, resolveModelTheme, spiritModel, towerModel, troopModel, type ModelTheme } from '../src/game/models';
 
 function meshes(group: THREE.Group): THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMaterial | THREE.MeshBasicMaterial>[] {
   return group.children.filter((child) => child instanceof THREE.Mesh);
@@ -139,5 +139,42 @@ describe('model themes', () => {
     const withDefault = play(defaultModelTheme);
     expect(play(scenarioModelTheme)).toEqual(withDefault);
     expect(play(previewComposed)).toEqual(withDefault);
+  });
+
+  it('builds distinct player-coloured active and suspended avatar models without affecting simulation fingerprints', () => {
+    for (const [player, color] of PLAYER_COLORS.entries()) {
+      const active = avatarModel(player, 'active');
+      const suspended = avatarModel(player, 'suspended');
+      const activeMeshes = meshes(active);
+      const suspendedMeshes = meshes(suspended);
+      expect(activeMeshes.length).toBeGreaterThan(suspendedMeshes.length);
+      expect(suspendedMeshes.length).toBeGreaterThan(1);
+      expect(colors(active)).toContain(color);
+      expect(colors(suspended)).toContain(color);
+
+      const activeTop = Math.max(...activeMeshes.map((m) => m.position.y));
+      const suspendedTop = Math.max(...suspendedMeshes.map((m) => m.position.y));
+      expect(activeTop).toBeGreaterThan(suspendedTop);
+      expect(activeMeshes.map((m) => m.geometry)).not.toEqual(suspendedMeshes.map((m) => m.geometry));
+    }
+
+    // Building avatar models during a match has zero effect on simulation state or fingerprints.
+    function run(renderAvatars: boolean) {
+      const cfg = configForScenario('avatar-breach', { map: 'rocky-pass', mode: 'duel' });
+      const match = new Match(cfg);
+      const bots = [createBot(0, 31), createBot(1, 32)];
+      while (match.state.tick < 600 && match.state.winner === null) {
+        match.step(bots.flatMap((bot) => bot(match.state, cfg)));
+        if (renderAvatars && match.state.tick % 30 === 0) {
+          for (const [player, sp] of match.state.spirits.entries()) {
+            const status = sp.avatar?.status === 'active' ? 'active' : 'suspended';
+            avatarModel(player, status);
+          }
+        }
+      }
+      return fingerprint(match.state);
+    }
+
+    expect(run(true)).toBe(run(false));
   });
 });
