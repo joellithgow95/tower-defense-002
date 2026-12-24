@@ -22,8 +22,8 @@ import {
 import { CELL, TICKS_PER_SECOND, alive, checkBuild, defaultSpirits, enemies, inReach, players, withSpirits, withinReach } from '../core/sim';
 import spiritContent from '../../content/spirits.json';
 import type { Action, Config, GameEvent, Player, Refusal, SpiritDef, SpiritMode, State } from '../core/types';
-import { Lockstep } from '../net/lockstep';
-import { MAX_NAME, type ServerMessage, TURN_TICKS } from '../net/protocol';
+import { Lockstep, ONLINE_RACE_BEHIND, paceOnline } from '../net/lockstep';
+import { MAX_NAME, type ServerMessage } from '../net/protocol';
 import { BACK_BUTTON, BUTTON_LABELS, SELECT_BUTTON, SETTINGS_BUTTON, defaults, loadPreferences, type ControllerPreferences } from './controller-preferences';
 import { createControllerSettings } from './controller-settings';
 import { createSingleGamepadInput } from './gamepad';
@@ -251,6 +251,7 @@ function show(next: Match, nextConfig: Config, nextTheme: ModelTheme = themeFor(
   $('garrison-controls').hidden = local || !config.garrisons?.localDefenders;
   cursor = { x: home % width, y: Math.floor(home / width) };
   if (controllerActive) hover = cursor;
+  hoverCheckKey = '';
   view.reset(match.state, config, nextTheme);
   buildBadges();
 }
@@ -1374,24 +1375,21 @@ function runOffline(seconds: number) {
 }
 
 /**
- * Online: run only ticks the server has confirmed, at normal speed. If we fall well behind
- * (a hidden tab, a reconnect, a slow frame) we race through the backlog without drawing effects.
+ * Online: run confirmed ticks smoothly at 60 Hz instead of bursting whole turns on one frame.
+ * If we fall well behind (a hidden tab, a reconnect, a slow frame) we race through the backlog without drawing effects.
  */
 function runOnline(seconds: number) {
-  const behind = lock!.behind;
-  let steps: number;
-  const racing = behind > 3 * TURN_TICKS;
-  if (racing) { steps = Math.min(behind - TURN_TICKS, 1200); owed = 0; }
-  else { owed = Math.min(owed + seconds * TICKS_PER_SECOND, 2 * TURN_TICKS); steps = Math.min(Math.floor(owed), behind); owed -= steps; }
-  for (let i = 0; i < steps; i++) {
+  const pace = paceOnline(seconds, lock!.behind, owed, TICKS_PER_SECOND);
+  owed = pace.owed;
+  for (let i = 0; i < pace.steps; i++) {
     const wasAlive = me >= 0 && alive(match.state, me);
     const result = lock!.step();
     if (!result) break;
     if (result.report) net!.send({ t: 'fingerprint', ...result.report });
-    if (racing) { if (match.state.winner !== null) say(winText(match.state.winner), 1e6); }
+    if (pace.racing) { if (match.state.winner !== null) say(winText(match.state.winner), 1e6); }
     else react(result.events, wasAlive);
   }
-  if (racing && lock!.behind <= 3 * TURN_TICKS) caughtUp();
+  if (pace.racing && lock!.behind <= ONLINE_RACE_BEHIND) caughtUp();
 }
 
 /**
@@ -1444,6 +1442,18 @@ function drawEmbodimentControls(s: State) {
   abilityBtn.disabled = !isEmbodied || av.abilityCooldown > 0;
 }
 
+let hoverCheckKey = '';
+let hoverCheckOk = false;
+function cachedCanBuild(s: State, player: Player, tower: string, cell: Cell | null): boolean {
+  if (!cell) return false;
+  const key = `${s.tick}|${player}|${tower}|${cell.x},${cell.y}|${s.gold[player]}|${s.towers.length}`;
+  if (key !== hoverCheckKey) {
+    hoverCheckKey = key;
+    hoverCheckOk = !checkBuild(s, config, player, tower, cell.x, cell.y);
+  }
+  return hoverCheckOk;
+}
+
 function draw(now: number, seconds: number) {
   const s = match.state;
   if (!foes(s).includes(target)) { target = -1; cycleTarget(); }
@@ -1479,7 +1489,7 @@ function draw(now: number, seconds: number) {
         : hover && inReach(s, config, me, cellIndex(hover)) ? hover : null;
   const own = aimCell && s.towers.find((t) => t.cell === aimCell.y * s.width + aimCell.x);
   const def = config.content.towers[own ? own.id : selected];
-  const ok = me >= 0 && (!!own || !checkBuild(s, config, me, selected, aimCell?.x ?? -1, aimCell?.y ?? -1));
+  const ok = me >= 0 && (!!own || cachedCanBuild(s, me, selected, aimCell));
   for (let p = 0; p < PLAYER_COLORS.length; p++) {
     if (local && p < seats.length) continue;
     const active = !screen && !local && p === me;

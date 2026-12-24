@@ -7,7 +7,38 @@ import { CONTENT_ID, SCENARIO_ID, SCENARIO_VERSION, defaultScenarioId, parseScen
 import spiritContent from '../../content/spirits.json';
 import { defaultSpirits } from '../core/sim';
 import type { Action } from '../core/types';
-import { type ClientMessage, MAX_NAME, type ServerMessage, type Stamped, TURN_TICKS } from './protocol';
+import { type ClientMessage, MAX_NAME, type ServerMessage, type Stamped, TURN_MS, TURN_TICKS } from './protocol';
+
+/** Maximum catch-up turns emitted in a single server timer callback (1 second at 50 ms/turn). */
+const MAX_CATCHUP_TURNS = 20;
+
+/**
+ * Wall-clock turn scheduler for the online room server (worker/index.ts).
+ * Keeps match speed locked to real time even if edge timers drift or fire late, while still
+ * advancing 1 turn if the runtime freezes `Date.now()` between pure timer callbacks.
+ */
+export function advanceTurnClock(
+  lastTurnAt: number | null,
+  now: number,
+  turnMs = TURN_MS,
+  maxCatchup = MAX_CATCHUP_TURNS,
+): { turns: number; nextLastTurnAt: number; delayMs: number } {
+  if (lastTurnAt === null) return { turns: 0, nextLastTurnAt: now, delayMs: turnMs };
+  const elapsed = now - lastTurnAt;
+  // If Date.now() did not advance across a timer boundary (or moved backwards), still emit one turn so the room never stalls.
+  if (elapsed <= 0) return { turns: 1, nextLastTurnAt: now, delayMs: turnMs };
+  // Timer woke noticeably early: wait for the rest of the turn window.
+  if (elapsed < turnMs - 4) return { turns: 0, nextLastTurnAt: lastTurnAt, delayMs: Math.max(1, turnMs - elapsed) };
+  // Within 4 ms jitter tolerance of the target boundary: close one turn and keep the grid aligned.
+  if (elapsed < turnMs) {
+    const nextLastTurnAt = lastTurnAt + turnMs;
+    return { turns: 1, nextLastTurnAt, delayMs: Math.max(1, nextLastTurnAt + turnMs - now) };
+  }
+  const rawTurns = Math.floor(elapsed / turnMs);
+  const turns = Math.min(rawTurns, maxCatchup);
+  const nextLastTurnAt = rawTurns > maxCatchup ? now : lastTurnAt + turns * turnMs;
+  return { turns, nextLastTurnAt, delayMs: Math.max(1, nextLastTurnAt + turnMs - now) };
+}
 
 /** Limits that keep one misbehaving browser from flooding a room. */
 const MAX_PEOPLE = 12;
@@ -158,10 +189,10 @@ export class RoomCore {
     }
   }
 
-  /** Close the current turn. The server calls this every TURN_MS while `running`. */
-  turn() {
-    if (this.phase !== 'playing') return;
-    this.upTo += TURN_TICKS;
+  /** Close `turns` turns (normally 1; more when catching up after a delayed server timer). */
+  turn(turns = 1) {
+    if (this.phase !== 'playing' || !Number.isInteger(turns) || turns <= 0) return;
+    this.upTo += TURN_TICKS * turns;
     this.broadcast({ t: 'turn', upTo: this.upTo, actions: this.pending });
     this.pending = [];
     for (const p of this.people.values()) p.actionsThisTurn = 0;

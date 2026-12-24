@@ -9,7 +9,33 @@ import { SCENARIO_VERSION, defaultScenarioId } from '../core/scenario';
 import { withSpirits } from '../core/sim';
 import { Match, fingerprint } from '../core/match';
 import type { Action, Config, GameEvent } from '../core/types';
-import { FINGERPRINT_EVERY, type ServerMessage, type Stamped } from './protocol';
+import { FINGERPRINT_EVERY, TURN_TICKS, type ServerMessage, type Stamped } from './protocol';
+
+/** Beyond this many confirmed ticks behind (300 ms at 60 Hz), race through the backlog without drawing effects. */
+export const ONLINE_RACE_BEHIND = 6 * TURN_TICKS;
+
+/**
+ * Smoothly pace confirmed online ticks across animation frames instead of bursting an entire turn on one frame
+ * and freezing the next frames. Gently speeds up when jitter queues extra turns, and races if far behind.
+ */
+export function paceOnline(
+  seconds: number,
+  behind: number,
+  owed: number,
+  ticksPerSecond = 60,
+): { steps: number; owed: number; racing: boolean } {
+  if (behind > ONLINE_RACE_BEHIND) {
+    return { steps: Math.min(behind - TURN_TICKS, 1200), owed: 0, racing: true };
+  }
+  if (behind <= 0) {
+    // Cap idle fractional debt to half a tick so the next turn starts immediately at 1 tick/frame instead of bursting.
+    return { steps: 0, owed: Math.min(owed + seconds * ticksPerSecond, 0.5), racing: false };
+  }
+  const speed = behind > TURN_TICKS ? 1 + Math.min(0.5, (behind - TURN_TICKS) * 0.08) : 1;
+  const nextOwed = Math.min(owed + seconds * ticksPerSecond * speed, 2 * TURN_TICKS);
+  const steps = Math.min(Math.floor(nextOwed), behind);
+  return { steps, owed: nextOwed - steps, racing: false };
+}
 
 type Start = Extract<ServerMessage, { t: 'start' }>;
 

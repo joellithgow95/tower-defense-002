@@ -9,9 +9,9 @@
 import type { Mode } from '../core/config';
 import type { Action, MatchSettings } from '../core/types';
 
-/** Ticks per turn: 6 ticks = 100 ms at 60 ticks a second. */
-export const TURN_TICKS = 6;
-export const TURN_MS = 100;
+/** Ticks per turn: 3 ticks = 50 ms at 60 ticks a second. */
+export const TURN_TICKS = 3;
+export const TURN_MS = 50;
 /** Browsers report a fingerprint of their match this often, so the server can spot a desync. */
 export const FINGERPRINT_EVERY = 300;
 export const MAX_NAME = 20;
