@@ -167,6 +167,12 @@ const reasons = (): Record<Refusal, string> => ({
   'no-machine': 'There is no wheel there to turn.',
   'blocks-sluice': 'That would wall someone in when the sluice changes. Leave a route open both ways.',
   holding: 'Let go of the wheel first.',
+  'not-available': 'That ability is not enabled in this scenario.',
+  'avatar-dead': 'Your avatar is recovering at your castle.',
+  'needs-embodied': 'Enter embodied avatar mode to do that.',
+  'needs-spirit': 'Return to overhead spirit mode to build or sell.',
+  'on-cooldown': 'That avatar action is still cooling down.',
+  'no-target': 'There is no valid target in range.',
 });
 
 function say(text: string, seconds = 2.5) {

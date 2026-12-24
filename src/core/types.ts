@@ -159,13 +159,38 @@ export interface GarrisonMechanicConfig {
   /** When true, mobilized/deployed defenders continue counting against their spawner's localCapacity until they die. */
   consumeCapacityWhileDeployed: boolean;
 }
+/** Deterministic parameters for the opt-in embodied avatar mechanic (all whole numbers). */
+export type EmbodimentAbility = 'ignite';
+export interface EmbodimentMechanicConfig {
+  /** Whole-number HP of each player's embodied avatar (1..10_000). */
+  maxHealth: number;
+  /** Movement speed modifier while embodied, as a percent of spirit walkSpeed (25..200). */
+  moveSpeedPercent: number;
+  /** Whole-number damage dealt by `avatar-attack` to an enemy troop (1..1_000). */
+  attackDamage: number;
+  /** Range of `avatar-attack` in thousandths of a cell (500..10_000). */
+  attackRange: number;
+  /** Cooldown ticks between `avatar-attack` strikes (1..600). */
+  attackCooldownTicks: number;
+  /** Ticks after avatar death before respawning at the player's castle (60..36_000). */
+  respawnTicks: number;
+  /** Whether a suspended avatar body (while the player is in overhead spirit mode) can be targeted by hostile towers. */
+  suspendedTargetable: boolean;
+  /** Optional scenario-specific ability (ignition is scenario-specific, not a universal requirement). */
+  ability?: EmbodimentAbility;
+  /** Cooldown ticks between scenario ability uses; required when `ability` is set (1..36_000). */
+  abilityCooldownTicks?: number;
+  /** Range of the scenario ability in thousandths of a cell; required when `ability` is set (500..10_000). */
+  abilityRange?: number;
+}
 /** Validated parameters for registered deterministic scenario mechanics. */
 export interface ScenarioMechanics {
   objective?: Objective;
   fire?: FireMechanicConfig;
   garrisons?: GarrisonMechanicConfig;
+  embodiment?: EmbodimentMechanicConfig;
 }
-export interface Config { map: MapDef; rules: Rules; content: Content; teams: number[]; spirits?: string[]; objective?: Objective; fire?: FireMechanicConfig; garrisons?: GarrisonMechanicConfig; scenario?: ScenarioRef }
+export interface Config { map: MapDef; rules: Rules; content: Content; teams: number[]; spirits?: string[]; objective?: Objective; fire?: FireMechanicConfig; garrisons?: GarrisonMechanicConfig; embodiment?: EmbodimentMechanicConfig; scenario?: ScenarioRef }
 
 export type Action =
   | { type: 'build'; player: Player; tower: string; x: number; y: number }
@@ -174,15 +199,35 @@ export type Action =
   | { type: 'launch'; player: Player; target: Player }
   /** Hold a direction while walking: x and y are -1, 0 or 1. Sent when it changes, not every tick. */
   | { type: 'spirit-move'; player: Player; x: number; y: number }
-  /** Walk on the board, or fly as a wisp to build. */
+  /** Walk on the board, fly as a wisp to build, or inhabit the embodied avatar (when enabled). */
   | { type: 'spirit-mode'; player: Player; mode: SpiritMode }
   /**
    * Hold a machine's wheel while walking: x, y is any of its cells. `way` 1 pushes it toward open, -1 toward closed,
    * and 0 lets go. It sets the hold rather than toggling it, so a repeated message changes nothing.
    */
-  | { type: 'hold'; player: Player; x: number; y: number; way: number };
+  | { type: 'hold'; player: Player; x: number; y: number; way: number }
+  /** Strike the nearest hostile troop within avatar `attackRange` while embodied. */
+  | { type: 'avatar-attack'; player: Player }
+  /** Activate the scenario's configured embodied avatar ability (e.g. 'ignite'). */
+  | { type: 'avatar-ability'; player: Player; x?: number; y?: number };
 
-export type SpiritMode = 'walk' | 'cursor';
+export type SpiritMode = 'walk' | 'cursor' | 'embodied';
+export type AvatarStatus = 'active' | 'suspended' | 'dead';
+export interface AvatarState {
+  /** Current HP; 0 while awaiting respawn. */
+  hp: number;
+  /** 'active' in embodied mode, 'suspended' when player returned to spirit view, 'dead' awaiting respawn. */
+  status: AvatarStatus;
+  /** Last physical avatar position in CELL distance units; preserved when suspended so switching never teleports. */
+  x: number;
+  y: number;
+  /** Ticks until respawn (0 unless status === 'dead'). */
+  respawnTimer: number;
+  /** Ticks until next avatar-attack. */
+  attackCooldown: number;
+  /** Ticks until next scenario ability. */
+  abilityCooldown: number;
+}
 /**
  * A player's spirit. `x`, `y` is where its body stands, in distance units from the top-left cell centre.
  * In cursor mode the body rests there and the wisp flies; `wispCell` is the last cell the wisp built on.
@@ -192,6 +237,8 @@ export interface Spirit {
   id: string; mode: SpiritMode; x: number; y: number; dx: number; dy: number; wispCell: number;
   /** The machine this spirit's body is holding, and which way it pushes (1 open, -1 closed); null when not holding. */
   hold: { machine: number; way: number } | null;
+  /** Deterministic embodied avatar state; present only when `cfg.embodiment` is enabled. */
+  avatar?: AvatarState;
 }
 /**
  * A map machine in play. `turn` runs from 0 (closed) to its kind's `crankTicks × slipTicks` (open);
@@ -232,10 +279,11 @@ export type Refusal =
   | 'game-over' | 'knocked-out' | 'unknown-tower' | 'outside' | 'not-your-land' | 'near-enemy-castle' | 'occupied' | 'no-gold'
   | 'blocks-route' | 'nothing-to-sell' | 'empty-garrison' | 'bad-target'
   | 'not-in-kit' | 'needs-walk' | 'out-of-reach' | 'bad-move' | 'cant-build-here'
-  | 'no-machine' | 'blocks-sluice' | 'holding';
+  | 'no-machine' | 'blocks-sluice' | 'holding'
+  | 'not-available' | 'avatar-dead' | 'needs-embodied' | 'needs-spirit' | 'on-cooldown' | 'no-target';
 
 export type GameEvent =
-  | { type: 'shot'; from: number; target: number; x: number; y: number }
+  | { type: 'shot'; from: number; target: number; x: number; y: number; avatar?: Player }
   | { type: 'death'; x: number; y: number; player: Player }
   | { type: 'base-hit'; player: Player }
   | { type: 'trained'; player: Player; troop: string }
@@ -251,7 +299,15 @@ export type GameEvent =
   /** A burning building collapsed from fire damage. */
   | { type: 'fire'; kind: 'destroyed'; uid: number; cell: number; player: Player }
   /** A melee blow landed in 1v1 troop combat (when local defensive garrisons are enabled). */
-  | { type: 'melee'; attacker: number; target: number; x: number; y: number };
+  | { type: 'melee'; attacker: number; target: number; x: number; y: number }
+  /** An embodied avatar struck an enemy troop. */
+  | { type: 'avatar-attack'; player: Player; target: number; x: number; y: number }
+  /** An embodied avatar activated its scenario ability. */
+  | { type: 'avatar-ability'; player: Player; ability: EmbodimentAbility; cell: number }
+  /** An embodied or suspended avatar was killed and entered its respawn timer. */
+  | { type: 'avatar-death'; player: Player; x: number; y: number }
+  /** An avatar respawned at its player's castle in suspended state. */
+  | { type: 'avatar-respawn'; player: Player; x: number; y: number };
 
 /** Everything per player is an array indexed by player number. */
 export interface State {

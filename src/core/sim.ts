@@ -60,7 +60,23 @@ export function createMatch(cfg: Config): State {
   };
   // Every spirit starts standing on its castle, walking. Fixed key order, so fingerprints match.
   const ids = spirits ?? defaultSpirits(teams.length);
-  s.spirits = bases.map((cell, p): Spirit => ({ id: ids[p], mode: 'walk', x: (cell % width) * CELL, y: Math.floor(cell / width) * CELL, dx: 0, dy: 0, wispCell: cell, hold: null }));
+  s.spirits = bases.map((cell, p): Spirit => {
+    const x = (cell % width) * CELL, y = Math.floor(cell / width) * CELL;
+    const spirit: Spirit = { id: ids[p], mode: 'walk', x, y, dx: 0, dy: 0, wispCell: cell, hold: null };
+    // Keep Spirit keys identical to legacy state when the opt-in embodiment mechanic is inactive.
+    if (cfg.embodiment) {
+      spirit.avatar = {
+        hp: cfg.embodiment.maxHealth,
+        status: 'suspended',
+        x,
+        y,
+        respawnTimer: 0,
+        attackCooldown: 0,
+        abilityCooldown: 0,
+      };
+    }
+    return spirit;
+  });
   for (const t of map.startingTowers) addTower(s, cfg, t.id, t.player, t.y * width + t.x);
   return s;
 }
@@ -402,6 +418,9 @@ function apply(s: State, cfg: Config, a: Action, events: GameEvent[]) {
   if (!(a.player in s.bases)) return refuse('knocked-out');
   const spirit = s.spirits[a.player];
   if (a.type === 'build') {
+    if (spirit.mode === 'embodied') {
+      return refuse(s.winner !== null ? 'game-over' : !alive(s, a.player) ? 'knocked-out' : 'needs-spirit');
+    }
     // A body at the wheel has its hands full.
     if (spirit.hold) return refuse('holding');
     const reason = checkBuild(s, cfg, a.player, a.tower, a.x, a.y);
@@ -418,7 +437,20 @@ function apply(s: State, cfg: Config, a: Action, events: GameEvent[]) {
   if (s.winner !== null) return refuse('game-over');
   if (!alive(s, a.player)) return refuse('knocked-out');
   if (a.type === 'spirit-mode') {
+    if (a.mode === 'embodied') {
+      if (!cfg.embodiment || !spirit.avatar) return refuse('not-available');
+      if (spirit.avatar.status === 'dead') return refuse('avatar-dead');
+      spirit.mode = 'embodied';
+      spirit.avatar.status = 'active';
+      spirit.dx = 0;
+      spirit.dy = 0;
+      spirit.hold = null;
+      return;
+    }
     if (a.mode !== 'walk' && a.mode !== 'cursor') return refuse('bad-move');
+    if (spirit.mode === 'embodied' && spirit.avatar && spirit.avatar.status === 'active') {
+      spirit.avatar.status = 'suspended';
+    }
     spirit.mode = a.mode;
     // The body rests while the wisp flies, so it doesn't drift off, and it lets go of any wheel.
     spirit.dx = 0;
@@ -428,7 +460,7 @@ function apply(s: State, cfg: Config, a: Action, events: GameEvent[]) {
   }
   if (a.type === 'spirit-move') {
     if (![-1, 0, 1].includes(a.x) || ![-1, 0, 1].includes(a.y)) return refuse('bad-move');
-    if (spirit.mode !== 'walk') return refuse('needs-walk');
+    if (spirit.mode !== 'walk' && spirit.mode !== 'embodied') return refuse('needs-walk');
     spirit.dx = a.x;
     spirit.dy = a.y;
     // Walking off lets go of the wheel; a stop doesn't.
@@ -448,7 +480,56 @@ function apply(s: State, cfg: Config, a: Action, events: GameEvent[]) {
     spirit.dy = 0;
     return;
   }
-  // Launching and selling work in either mode, from anywhere: the screen does them from the wisp's side.
+  if (a.type === 'avatar-attack') {
+    const emb = cfg.embodiment;
+    if (!emb || !spirit.avatar) return refuse('not-available');
+    if (spirit.avatar.status === 'dead') return refuse('avatar-dead');
+    if (spirit.mode !== 'embodied' || spirit.avatar.status !== 'active') return refuse('needs-embodied');
+    if (spirit.avatar.attackCooldown > 0) return refuse('on-cooldown');
+    const foe = avatarAttackTarget(s, cfg, a.player);
+    if (!foe) return refuse('no-target');
+    const pos = troopPosition(s, foe);
+    spirit.avatar.attackCooldown = emb.attackCooldownTicks;
+    events.push({ type: 'avatar-attack', player: a.player, target: foe.uid, x: pos.x, y: pos.y });
+    damageTroop(s, cfg, foe, emb.attackDamage, a.player, events);
+    s.troops = s.troops.filter((t) => t.hp > 0);
+    return;
+  }
+  if (a.type === 'avatar-ability') {
+    const emb = cfg.embodiment;
+    if (!emb || !spirit.avatar || !emb.ability) return refuse('not-available');
+    if (spirit.avatar.status === 'dead') return refuse('avatar-dead');
+    if (spirit.mode !== 'embodied' || spirit.avatar.status !== 'active') return refuse('needs-embodied');
+    if (spirit.avatar.abilityCooldown > 0) return refuse('on-cooldown');
+    if (emb.ability !== 'ignite' || !cfg.fire) return refuse('not-available');
+    const rangeSquared = ((emb.abilityRange ?? 0) * UNITS_PER_THOUSANDTH) ** 2;
+    let target: Tower | null = null;
+    if (a.x !== undefined || a.y !== undefined) {
+      if (!Number.isInteger(a.x) || !Number.isInteger(a.y) || a.x! < 0 || a.y! < 0 || a.x! >= s.width || a.y! >= s.height) {
+        return refuse('outside');
+      }
+      const cell = a.y! * s.width + a.x!;
+      const atCell = s.towers.find((t) => t.cell === cell && t.demolish === 0 && isCombustible(cfg, t) && t.fire?.phase !== 'burning');
+      if (!atCell) return refuse('no-target');
+      const tx = (atCell.cell % s.width) * CELL, ty = Math.floor(atCell.cell / s.width) * CELL;
+      if ((tx - spirit.avatar.x) ** 2 + (ty - spirit.avatar.y) ** 2 > rangeSquared) return refuse('out-of-reach');
+      target = atCell;
+    } else {
+      target = avatarIgniteTarget(s, cfg, a.player);
+      if (!target) return refuse('no-target');
+    }
+    spirit.avatar.abilityCooldown = emb.abilityCooldownTicks ?? 1;
+    if (target.fire?.phase === 'telegraph') {
+      target.fire = { phase: 'burning', timer: 0, spreadTimer: cfg.fire.spreadTicks, burnTimer: cfg.fire.burnTickInterval };
+      events.push({ type: 'fire', kind: 'ignite', uid: target.uid, cell: target.cell });
+    } else {
+      target.fire = { phase: 'telegraph', timer: cfg.fire.telegraphTicks, spreadTimer: 0, burnTimer: 0 };
+      events.push({ type: 'fire', kind: 'telegraph', uid: target.uid, cell: target.cell });
+    }
+    events.push({ type: 'avatar-ability', player: a.player, ability: 'ignite', cell: target.cell });
+    return;
+  }
+  // Launching works in any mode; selling requires overhead spirit mode (walk or cursor).
   if (a.type === 'launch') {
     if (!(a.target in s.bases) || !alive(s, a.target) || !enemies(s, a.player, a.target)) return refuse('bad-target');
     const garrison = s.garrison[a.player];
@@ -477,7 +558,8 @@ function apply(s: State, cfg: Config, a: Action, events: GameEvent[]) {
     if (!count) return refuse('empty-garrison');
     if (s.departures[a.player].length > 0 && s.departTimer[a.player] === 0) s.departTimer[a.player] = 1;
     events.push({ type: 'launched', player: a.player, target: a.target, count });
-  } else {
+  } else if (a.type === 'sell') {
+    if (spirit.mode === 'embodied') return refuse('needs-spirit');
     const tower = s.towers.find((t) => t.cell === a.y * s.width + a.x && t.player === a.player && t.demolish === 0);
     if (!tower) return refuse('nothing-to-sell');
     tower.demolish = cfg.rules.demolishTicks;
@@ -989,6 +1071,113 @@ function selectTroopTarget(s: State, tower: Tower, range: number, targeting: Tar
   return target;
 }
 
+/** Whether `player`'s avatar can currently be targeted by hostile towers. */
+export function isAvatarTargetable(s: State, cfg: Config, player: Player): boolean {
+  const emb = cfg.embodiment;
+  const avatar = s.spirits[player]?.avatar;
+  if (!emb || !avatar || !alive(s, player)) return false;
+  return avatar.status === 'active' || (avatar.status === 'suspended' && emb.suspendedTargetable);
+}
+
+/** Nearest standing hostile troop within `player`'s embodied avatar `attackRange`, breaking ties by lowest troop uid. */
+export function avatarAttackTarget(s: State, cfg: Config, player: Player): Troop | null {
+  const emb = cfg.embodiment;
+  const avatar = s.spirits[player]?.avatar;
+  if (!emb || !avatar || avatar.status === 'dead') return null;
+  const rangeSquared = (emb.attackRange * UNITS_PER_THOUSANDTH) ** 2;
+  let target: Troop | null = null, bestDistance = rangeSquared + 1;
+  for (const t of s.troops) {
+    if (!enemies(s, t.player, player) || t.hp <= 0) continue;
+    const p = troopPosition(s, t);
+    const distance = (p.x - avatar.x) ** 2 + (p.y - avatar.y) ** 2;
+    if (distance > rangeSquared) continue;
+    if (distance < bestDistance || (distance === bestDistance && target !== null && t.uid < target.uid)) {
+      target = t;
+      bestDistance = distance;
+    }
+  }
+  return target;
+}
+
+/** Nearest standing non-burning combustible wood tower within `player`'s embodied avatar `abilityRange`, lowest uid on tie. */
+export function avatarIgniteTarget(s: State, cfg: Config, player: Player): Tower | null {
+  const emb = cfg.embodiment;
+  const avatar = s.spirits[player]?.avatar;
+  if (!emb || !avatar || avatar.status === 'dead' || emb.ability !== 'ignite' || !cfg.fire) return null;
+  const rangeSquared = ((emb.abilityRange ?? 0) * UNITS_PER_THOUSANDTH) ** 2;
+  let target: Tower | null = null, bestDistance = rangeSquared + 1;
+  for (const t of s.towers) {
+    if (t.demolish > 0 || !isCombustible(cfg, t) || t.fire?.phase === 'burning') continue;
+    const tx = (t.cell % s.width) * CELL, ty = Math.floor(t.cell / s.width) * CELL;
+    const distance = (tx - avatar.x) ** 2 + (ty - avatar.y) ** 2;
+    if (distance > rangeSquared) continue;
+    if (distance < bestDistance || (distance === bestDistance && target !== null && t.uid < target.uid)) {
+      target = t;
+      bestDistance = distance;
+    }
+  }
+  return target;
+}
+
+/** Pick an enemy avatar in range when no enemy troop is in range. Ties break by lowest player index. */
+function selectAvatarTarget(s: State, cfg: Config, tower: Tower, range: number, targeting: TargetingStrategy = 'nearest'): Player | null {
+  if (!cfg.embodiment) return null;
+  const tx = (tower.cell % s.width) * CELL, ty = Math.floor(tower.cell / s.width) * CELL;
+  const rangeSquared = (range * UNITS_PER_THOUSANDTH) ** 2;
+  let target: Player | null = null, bestDistance = rangeSquared + 1, bestHp = -1;
+  for (const p of players(s)) {
+    if (!enemies(s, p, tower.player) || !isAvatarTargetable(s, cfg, p)) continue;
+    const avatar = s.spirits[p].avatar!;
+    const distance = (avatar.x - tx) ** 2 + (avatar.y - ty) ** 2;
+    if (distance > rangeSquared) continue;
+    const better = targeting === 'strongest' ? target === null || avatar.hp > bestHp : distance < bestDistance;
+    if (better) { target = p; bestDistance = distance; bestHp = avatar.hp; }
+  }
+  return target;
+}
+
+/** Apply damage at once to an embodied or suspended avatar; death returns the player to spirit mode and starts respawn. */
+function damageAvatar(s: State, cfg: Config, target: Player, damage: number, events: GameEvent[]) {
+  const emb = cfg.embodiment;
+  const sp = s.spirits[target];
+  const avatar = sp?.avatar;
+  if (!emb || !avatar || avatar.status === 'dead') return;
+  avatar.hp -= damage;
+  if (avatar.hp > 0) return;
+  avatar.hp = 0;
+  avatar.status = 'dead';
+  avatar.respawnTimer = emb.respawnTicks;
+  if (sp.mode === 'embodied') {
+    sp.mode = 'walk';
+    sp.dx = 0;
+    sp.dy = 0;
+    sp.hold = null;
+  }
+  events.push({ type: 'avatar-death', player: target, x: avatar.x, y: avatar.y });
+}
+
+/** Advance avatar cooldowns and respawn timers for scenarios that opt into `cfg.embodiment`. */
+function runAvatars(s: State, cfg: Config, events: GameEvent[]) {
+  const emb = cfg.embodiment;
+  if (!emb) return;
+  for (const p of players(s)) {
+    const avatar = s.spirits[p]?.avatar;
+    if (!avatar) continue;
+    if (avatar.attackCooldown > 0) avatar.attackCooldown--;
+    if (avatar.abilityCooldown > 0) avatar.abilityCooldown--;
+    if (avatar.status !== 'dead' || !alive(s, p)) continue;
+    if (--avatar.respawnTimer <= 0) {
+      const base = s.bases[p];
+      avatar.hp = emb.maxHealth;
+      avatar.status = 'suspended';
+      avatar.x = (base % s.width) * CELL;
+      avatar.y = Math.floor(base / s.width) * CELL;
+      avatar.respawnTimer = 0;
+      events.push({ type: 'avatar-respawn', player: p, x: avatar.x, y: avatar.y });
+    }
+  }
+}
+
 /** Apply damage at once. A death pays its attacker once; step removes dead troops after the tower acts. */
 function damageTroop(s: State, cfg: Config, target: Troop, damage: number, attacker: Player, events: GameEvent[]) {
   if (target.hp <= 0) return;
@@ -1026,12 +1215,23 @@ function runTower(s: State, cfg: Config, tower: Tower, events: GameEvent[]) {
     return;
   }
   const target = selectTroopTarget(s, tower, def.range, def.targeting);
-  if (!target) { tower.timer = 1; return; }
-  tower.timer = def.fireTicks;
-  // Hits land at once; the arrow you see is only for show.
-  const p = troopPosition(s, target);
-  events.push({ type: 'shot', from: tower.cell, target: target.uid, x: p.x, y: p.y });
-  damageTroop(s, cfg, target, def.damage, tower.player, events);
+  if (target) {
+    tower.timer = def.fireTicks;
+    // Hits land at once; the arrow you see is only for show.
+    const p = troopPosition(s, target);
+    events.push({ type: 'shot', from: tower.cell, target: target.uid, x: p.x, y: p.y });
+    damageTroop(s, cfg, target, def.damage, tower.player, events);
+    return;
+  }
+  const avatarTarget = selectAvatarTarget(s, cfg, tower, def.range, def.targeting);
+  if (avatarTarget !== null) {
+    tower.timer = def.fireTicks;
+    const avatar = s.spirits[avatarTarget].avatar!;
+    events.push({ type: 'shot', from: tower.cell, target: -1, x: avatar.x, y: avatar.y, avatar: avatarTarget });
+    damageAvatar(s, cfg, avatarTarget, def.damage, events);
+    return;
+  }
+  tower.timer = 1;
 }
 
 /** The cell a point (in distance units) is in. Cell centres are whole multiples of CELL. */
@@ -1050,24 +1250,34 @@ export function walkable(s: State, cfg: Config, player: Player, cell: number): b
   return !tower || !enemies(s, player, tower.player);
 }
 
-/** Walking spirits move by their held direction, one axis at a time, so they slide along a wall. */
-function moveSpirits(s: State, cfg: Config) {
+/** Move a walking spirit or active embodied avatar by its held direction, one axis at a time, so it slides along walls. */
+function moveBody(s: State, cfg: Config, p: Player, pos: { x: number; y: number }, dx: number, dy: number, speedPercent: number) {
   const maxX = (s.width - 1) * CELL, maxY = (s.height - 1) * CELL;
+  // A body caught inside something (an enemy built on it) may always walk out.
+  const here = cellOf(s, pos.x, pos.y);
+  // It walks at the speed of the terrain it stands in.
+  let speed = Math.floor((spiritDef(s, cfg, p).walkSpeed * (terrainAt(s, cfg, here).speedPercent ?? 100)) / 100);
+  if (speedPercent !== 100) speed = Math.floor((speed * speedPercent) / 100);
+  // No square roots in the core: 707/1000 is close enough to one over root two for a diagonal.
+  if (dx && dy) speed = Math.floor((speed * 707) / 1000);
+  const x = Math.min(maxX, Math.max(0, pos.x + dx * speed));
+  const toX = cellOf(s, x, pos.y);
+  if (toX === here || walkable(s, cfg, p, toX)) pos.x = x;
+  const y = Math.min(maxY, Math.max(0, pos.y + dy * speed));
+  const from = cellOf(s, pos.x, pos.y), toY = cellOf(s, pos.x, y);
+  if (toY === from || walkable(s, cfg, p, toY)) pos.y = y;
+}
+
+/** Walking spirits and active embodied avatars move by their held direction, keeping spirit and avatar positions separate. */
+function moveSpirits(s: State, cfg: Config) {
   for (const p of players(s)) {
     const sp = s.spirits[p];
-    if (sp.mode !== 'walk' || (!sp.dx && !sp.dy)) continue;
-    // A body caught inside something (an enemy built on it) may always walk out.
-    const here = cellOf(s, sp.x, sp.y);
-    // It walks at the speed of the terrain it stands in.
-    let speed = Math.floor((spiritDef(s, cfg, p).walkSpeed * (terrainAt(s, cfg, here).speedPercent ?? 100)) / 100);
-    // No square roots in the core: 707/1000 is close enough to one over root two for a diagonal.
-    if (sp.dx && sp.dy) speed = Math.floor((speed * 707) / 1000);
-    const x = Math.min(maxX, Math.max(0, sp.x + sp.dx * speed));
-    const toX = cellOf(s, x, sp.y);
-    if (toX === here || walkable(s, cfg, p, toX)) sp.x = x;
-    const y = Math.min(maxY, Math.max(0, sp.y + sp.dy * speed));
-    const from = cellOf(s, sp.x, sp.y), toY = cellOf(s, sp.x, y);
-    if (toY === from || walkable(s, cfg, p, toY)) sp.y = y;
+    if (!sp.dx && !sp.dy) continue;
+    if (sp.mode === 'walk') {
+      moveBody(s, cfg, p, sp, sp.dx, sp.dy, 100);
+    } else if (sp.mode === 'embodied' && cfg.embodiment && sp.avatar && sp.avatar.status === 'active') {
+      moveBody(s, cfg, p, sp.avatar, sp.dx, sp.dy, cfg.embodiment.moveSpeedPercent);
+    }
   }
 }
 
@@ -1077,9 +1287,16 @@ function knockOut(s: State, p: Player, events: GameEvent[]) {
   s.departures[p] = [];
   s.departTimer[p] = 0;
   for (const id of Object.keys(s.garrison[p])) s.garrison[p][id] = 0;
-  s.spirits[p].dx = 0;
-  s.spirits[p].dy = 0;
-  s.spirits[p].hold = null;
+  const sp = s.spirits[p];
+  if (sp.mode === 'embodied') sp.mode = 'walk';
+  sp.dx = 0;
+  sp.dy = 0;
+  sp.hold = null;
+  if (sp.avatar) {
+    sp.avatar.hp = 0;
+    sp.avatar.status = 'dead';
+    sp.avatar.respawnTimer = 0;
+  }
   events.push({ type: 'knocked-out', player: p });
 }
 
@@ -1188,6 +1405,7 @@ export function step(s: State, cfg: Config, actions: Action[] = []): GameEvent[]
   const standing = players(s).filter((p) => alive(s, p));
 
   if (s.tick % cfg.rules.incomeTicks === 0) for (const p of standing) s.gold[p] += cfg.rules.goldPerIncome;
+  if (cfg.embodiment) runAvatars(s, cfg, events);
 
   const sold = new Set<number>();
   for (const tower of s.towers) {

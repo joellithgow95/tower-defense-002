@@ -116,7 +116,7 @@ const CURSOR_HEIGHT = 0.74;
 const spiritModels = {
   'mist-lantern': { walk: wispWalk, cursor: wispCursor },
   'moss-stone': { walk: mireWalk, cursor: mireCursor },
-} satisfies Record<string, Record<SpiritMode, ModelBuilder>>;
+} satisfies Record<string, Record<'walk' | 'cursor', ModelBuilder>>;
 
 const STONE = 0xb8b2a6, WOOD = 0x8a5a3b, SKIN = 0xf2c29b, STEEL = 0xc9d3dd;
 
@@ -228,7 +228,8 @@ export function spiritModel(id: string, mode: SpiritMode, player: Player, theme 
   const g = new THREE.Group();
   const color = PLAYER_COLORS[player];
   const model = mappedModel(spiritModels, theme.spirits, id);
-  if (model) model[mode](g, color);
+  const form = mode === 'cursor' ? 'cursor' : 'walk';
+  if (model) model[form](g, color);
   else spiritLight(g, color, 0.2, 0.25, 0.3);
   if (mode === 'cursor') for (const c of g.children) c.position.y += CURSOR_HEIGHT;
   return g;
