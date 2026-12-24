@@ -426,3 +426,60 @@ export function sluiceWheel() {
   });
   return { group: g, spin, hands };
 }
+
+const fireBasicMaterials = new Map<string, THREE.MeshBasicMaterial>();
+function fireBasicMat(color: number, opacity = 1) {
+  const key = `${color}:${opacity}`;
+  let m = fireBasicMaterials.get(key);
+  if (!m) {
+    m = opacity < 1
+      ? new THREE.MeshBasicMaterial({ color, transparent: true, opacity, depthWrite: false })
+      : new THREE.MeshBasicMaterial({ color });
+    fireBasicMaterials.set(key, m);
+  }
+  return m;
+}
+
+/** Presentation-only fire telegraph and flame overlays attached to a tower in `view.ts`. */
+export function towerFireOverlay() {
+  const group = new THREE.Group();
+
+  const telegraph = new THREE.Group();
+  const warnRing = new THREE.Mesh(
+    geo('fire-warn-ring', () => new THREE.RingGeometry(0.42, 0.54, 16)),
+    fireBasicMat(0xffb703, 0.85),
+  );
+  warnRing.rotation.x = -Math.PI / 2;
+  warnRing.position.y = 0.08;
+  telegraph.add(warnRing);
+  const spark = new THREE.Mesh(
+    geo('fire-spark', () => new THREE.OctahedronGeometry(0.14, 0)),
+    fireBasicMat(0xffc83d),
+  );
+  spark.position.y = 1.45;
+  telegraph.add(spark);
+  telegraph.visible = false;
+  group.add(telegraph);
+
+  const burning = new THREE.Group();
+  const emberRing = new THREE.Mesh(
+    geo('fire-ember-ring', () => new THREE.RingGeometry(0.38, 0.52, 16)),
+    fireBasicMat(0xff4d1a, 0.85),
+  );
+  emberRing.rotation.x = -Math.PI / 2;
+  emberRing.position.y = 0.08;
+  burning.add(emberRing);
+  const flames = new THREE.Group();
+  const outer = new THREE.Mesh(cone(0.26, 0.62, 5), fireBasicMat(0xff4d1a));
+  outer.position.set(0, 1.12, 0);
+  const sideA = new THREE.Mesh(cone(0.18, 0.45, 5), fireBasicMat(0xff8c1a));
+  sideA.position.set(0.16, 1.0, 0.08);
+  const sideB = new THREE.Mesh(cone(0.16, 0.42, 5), fireBasicMat(0xffdf4d));
+  sideB.position.set(-0.14, 1.05, -0.09);
+  flames.add(outer, sideA, sideB);
+  burning.add(flames);
+  burning.visible = false;
+  group.add(burning);
+
+  return { group, telegraph, burning, flames };
+}

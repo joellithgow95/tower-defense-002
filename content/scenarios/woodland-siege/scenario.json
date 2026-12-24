@@ -1,0 +1,78 @@
+{
+  "version": 1,
+  "id": "woodland-siege",
+  "name": "Woodland Siege (Fire Experiment)",
+  "description": "Wooden towers and spawners can catch fire and spread flames orthogonally. Build Stone Towers as firebreaks to shield your maze.",
+  "maps": [
+    { "id": "rocky-pass", "modes": ["duel"] }
+  ],
+  "content": {
+    "troops": {
+      "use": ["soldier", "knight"]
+    },
+    "towers": {
+      "use": ["archer", "barracks", "knight_hall"],
+      "overrides": {
+        "archer": {
+          "material": "wood",
+          "health": 12
+        },
+        "barracks": {
+          "material": "wood",
+          "health": 18
+        },
+        "knight_hall": {
+          "material": "wood",
+          "health": 24
+        }
+      },
+      "define": {
+        "woodland_stone_tower": {
+          "label": "Stone Tower",
+          "kind": "shooter",
+          "cost": 35,
+          "range": 2500,
+          "fireTicks": 48,
+          "damage": 2,
+          "material": "stone",
+          "health": 40
+        }
+      }
+    },
+    "spirits": {
+      "use": ["wisp", "mire"],
+      "overrides": {
+        "wisp": {
+          "kit": ["archer", "woodland_stone_tower", "barracks"]
+        },
+        "mire": {
+          "kit": ["archer", "woodland_stone_tower", "knight_hall"]
+        }
+      }
+    },
+    "terrain": {
+      "use": ["ground", "rock"]
+    },
+    "machines": {
+      "use": []
+    }
+  },
+  "mechanics": {
+    "objective": {
+      "kind": "elimination"
+    },
+    "fire": {
+      "ignitionTick": 600,
+      "ignitionIntervalTicks": 600,
+      "telegraphTicks": 180,
+      "spreadTicks": 120,
+      "burnTickInterval": 60,
+      "burnDamage": 2
+    }
+  },
+  "theme": {
+    "towers": {
+      "woodland_stone_tower": "square-watchtower"
+    }
+  }
+}

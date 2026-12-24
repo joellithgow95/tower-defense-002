@@ -35,6 +35,15 @@ export function problems(config: Config): string[] {
       whole(where, t, ['cost', 'spawnTicks', 'garrison']);
       if (!Object.hasOwn(content.troops, t.troop)) out.push(`${where}: there is no troop called "${t.troop}" in content/troops.json.`);
     } else out.push(`${where}: "kind" must be "shooter" or "spawner".`);
+    if (t.material !== undefined && t.material !== 'wood' && t.material !== 'stone') {
+      out.push(`${where}: "material" must be "wood" or "stone" (it is ${JSON.stringify(t.material)}).`);
+    }
+    if (t.health !== undefined && (!Number.isInteger(t.health) || t.health <= 0)) {
+      out.push(`${where}: "health" must be a whole number above 0 (it is ${JSON.stringify(t.health)}).`);
+    }
+    if (config.fire !== undefined && t.material === 'wood' && (t.health === undefined || !Number.isInteger(t.health) || t.health <= 0)) {
+      out.push(`${where}: wood buildings need a whole-number "health" above 0 when the fire mechanic is active.`);
+    }
   }
   for (const [id, sp] of Object.entries(content.spirits)) {
     const where = `content/spirits.json → ${id}`;
@@ -77,6 +86,13 @@ export function problems(config: Config): string[] {
   whole('content/rules.json', rules, ['startingGold', 'goldPerIncome', 'incomeTicks', 'baseHealth', 'refundPercent', 'demolishTicks', 'buildRadius', 'launchGapTicks']);
   if (!Number.isInteger(rules.castleNoBuildRadius) || rules.castleNoBuildRadius < 0) {
     out.push(`content/rules.json: "castleNoBuildRadius" must be a whole number, 0 or more (it is ${JSON.stringify(rules.castleNoBuildRadius)}). Use 0 to turn it off.`);
+  }
+  if (config.fire !== undefined) {
+    if (!config.fire || typeof config.fire !== 'object' || Array.isArray(config.fire)) {
+      out.push('fire mechanic: must be an object with whole-number timing and damage parameters.');
+    } else {
+      whole('fire mechanic', config.fire, ['ignitionTick', 'ignitionIntervalTicks', 'telegraphTicks', 'spreadTicks', 'burnTickInterval', 'burnDamage']);
+    }
   }
 
   const where = mapWhere(map);

@@ -2,6 +2,7 @@
 Existing rules remain in [design.md](../design.md).
 - [Experimental match settings](match-settings.md) — proposed
 - [Scenario packs](scenarios.md): composable game variants, shared content references, themes and online sync — proposed
+- [Woodland Siege](woodland-siege.md): exploratory scenario experiment with destructible wooden mazes, stone firebreaks and spreading fire — exploratory
 - [Campaign mission design](campaign-missions.md) — exploratory
 - [Spirits: walk and cursor modes](spirits.md) — exploratory
 - [Maps](maps.md): how maps work, how to add one, and terrain for Drowned Woods — exploratory

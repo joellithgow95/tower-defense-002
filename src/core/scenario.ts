@@ -24,8 +24,10 @@ import {
 import { castleCells } from './sim';
 import type {
   BalanceOverrides,
+  BuildingMaterial,
   Config,
   Content,
+  FireMechanicConfig,
   MachineDef,
   MapDef,
   MatchPresetId,
@@ -69,6 +71,15 @@ const machineBounds = {
   slipTicks: [1, 36_000],
   settleTicks: [1, 36_000],
 } as const;
+const towerHealthBounds = [1, 10_000] as const;
+export const fireMechanicBounds = {
+  ignitionTick: [1, 36_000],
+  ignitionIntervalTicks: [1, 36_000],
+  telegraphTicks: [1, 36_000],
+  spreadTicks: [1, 36_000],
+  burnTickInterval: [1, 36_000],
+  burnDamage: [1, 10_000],
+} as const;
 
 /**
  * Typed registry of deterministic gameplay mechanics a scenario pack may opt into.
@@ -84,6 +95,21 @@ export const mechanicRegistry = {
         throw new Error(`${where}.kind must be "elimination".`);
       }
       return { kind: 'elimination' };
+    },
+  },
+  fire: {
+    description: 'Telegraphed ignitions, orthogonal fire spread across wood buildings, and burn damage.',
+    parse(value: unknown, where: string): FireMechanicConfig {
+      const fields = objectAt(value, where);
+      checkKeys(fields, fireMechanicBounds, where);
+      return {
+        ignitionTick: requireInt(fields.ignitionTick, fireMechanicBounds.ignitionTick, `${where}.ignitionTick`),
+        ignitionIntervalTicks: requireInt(fields.ignitionIntervalTicks, fireMechanicBounds.ignitionIntervalTicks, `${where}.ignitionIntervalTicks`),
+        telegraphTicks: requireInt(fields.telegraphTicks, fireMechanicBounds.telegraphTicks, `${where}.telegraphTicks`),
+        spreadTicks: requireInt(fields.spreadTicks, fireMechanicBounds.spreadTicks, `${where}.spreadTicks`),
+        burnTickInterval: requireInt(fields.burnTickInterval, fireMechanicBounds.burnTickInterval, `${where}.burnTickInterval`),
+        burnDamage: requireInt(fields.burnDamage, fireMechanicBounds.burnDamage, `${where}.burnDamage`),
+      };
     },
   },
 } as const;
@@ -107,6 +133,8 @@ export type ScenarioTowerOverrides = Partial<{
   troop: string;
   spawnTicks: number;
   garrison: number;
+  material: BuildingMaterial;
+  health: number;
 }>;
 export type ScenarioSpiritOverrides = Partial<SpiritDef>;
 export type ScenarioTerrainOverrides = Partial<Pick<TerrainDef, 'label' | 'troops' | 'speedPercent' | 'build'>>;
@@ -186,6 +214,13 @@ function parseTargeting(value: unknown, where: string): TargetingStrategy {
   return value;
 }
 
+function parseMaterial(value: unknown, where: string): BuildingMaterial {
+  if (value !== 'wood' && value !== 'stone') {
+    throw new Error(`${where} must be "wood" or "stone".`);
+  }
+  return value;
+}
+
 function parseTerrainLetter(value: unknown, where: string): string {
   if (typeof value !== 'string' || [...value].length !== 1 || /[0-9]/.test(value) || value === '-') {
     throw new Error(`${where} must be a single non-digit character other than "-".`);
@@ -215,9 +250,14 @@ function canonicalTower(def: TowerDef): TowerDef {
   if (def.kind === 'shooter') {
     const out: TowerDef = { label: def.label, kind: 'shooter', cost: def.cost, range: def.range, fireTicks: def.fireTicks, damage: def.damage };
     if (def.targeting !== undefined) out.targeting = def.targeting;
+    if (def.material !== undefined) out.material = def.material;
+    if (def.health !== undefined) out.health = def.health;
     return out;
   }
-  return { label: def.label, kind: 'spawner', cost: def.cost, troop: def.troop, spawnTicks: def.spawnTicks, garrison: def.garrison };
+  const out: TowerDef = { label: def.label, kind: 'spawner', cost: def.cost, troop: def.troop, spawnTicks: def.spawnTicks, garrison: def.garrison };
+  if (def.material !== undefined) out.material = def.material;
+  if (def.health !== undefined) out.health = def.health;
+  return out;
 }
 
 function canonicalSpirit(def: SpiritDef): SpiritDef {
@@ -272,7 +312,7 @@ function parseTroopOverride(value: unknown, where: string): ScenarioTroopOverrid
 function parseTowerDef(value: unknown, where: string): TowerDef {
   const fields = objectAt(value, where);
   if (fields.kind === 'shooter') {
-    checkKeys(fields, { label: true, kind: true, cost: true, range: true, fireTicks: true, damage: true, targeting: true }, where);
+    checkKeys(fields, { label: true, kind: true, cost: true, range: true, fireTicks: true, damage: true, targeting: true, material: true, health: true }, where);
     const out: TowerDef = {
       label: requireText(fields.label, `${where}.label`),
       kind: 'shooter',
@@ -282,11 +322,13 @@ function parseTowerDef(value: unknown, where: string): TowerDef {
       damage: requireInt(fields.damage, shooterOverrideBounds.damage, `${where}.damage`),
     };
     if (Object.hasOwn(fields, 'targeting')) out.targeting = parseTargeting(fields.targeting, `${where}.targeting`);
+    if (Object.hasOwn(fields, 'material')) out.material = parseMaterial(fields.material, `${where}.material`);
+    if (Object.hasOwn(fields, 'health')) out.health = requireInt(fields.health, towerHealthBounds, `${where}.health`);
     return out;
   }
   if (fields.kind === 'spawner') {
-    checkKeys(fields, { label: true, kind: true, cost: true, troop: true, spawnTicks: true, garrison: true }, where);
-    return {
+    checkKeys(fields, { label: true, kind: true, cost: true, troop: true, spawnTicks: true, garrison: true, material: true, health: true }, where);
+    const out: TowerDef = {
       label: requireText(fields.label, `${where}.label`),
       kind: 'spawner',
       cost: requireInt(fields.cost, spawnerOverrideBounds.cost, `${where}.cost`),
@@ -294,13 +336,16 @@ function parseTowerDef(value: unknown, where: string): TowerDef {
       spawnTicks: requireInt(fields.spawnTicks, spawnerOverrideBounds.spawnTicks, `${where}.spawnTicks`),
       garrison: requireInt(fields.garrison, spawnerOverrideBounds.garrison, `${where}.garrison`),
     };
+    if (Object.hasOwn(fields, 'material')) out.material = parseMaterial(fields.material, `${where}.material`);
+    if (Object.hasOwn(fields, 'health')) out.health = requireInt(fields.health, towerHealthBounds, `${where}.health`);
+    return out;
   }
   throw new Error(`${where}.kind must be "shooter" or "spawner".`);
 }
 
 function parseTowerOverride(value: unknown, where: string): ScenarioTowerOverrides {
   const fields = objectAt(value, where);
-  checkKeys(fields, { label: true, cost: true, range: true, fireTicks: true, damage: true, targeting: true, troop: true, spawnTicks: true, garrison: true }, where);
+  checkKeys(fields, { label: true, cost: true, range: true, fireTicks: true, damage: true, targeting: true, troop: true, spawnTicks: true, garrison: true, material: true, health: true }, where);
   const out: ScenarioTowerOverrides = {};
   if (Object.hasOwn(fields, 'label')) out.label = requireText(fields.label, `${where}.label`);
   if (Object.hasOwn(fields, 'cost')) out.cost = requireInt(fields.cost, shooterOverrideBounds.cost, `${where}.cost`);
@@ -311,6 +356,8 @@ function parseTowerOverride(value: unknown, where: string): ScenarioTowerOverrid
   if (Object.hasOwn(fields, 'troop')) out.troop = requireId(fields.troop, CONTENT_ID, 'a valid troop id', `${where}.troop`);
   if (Object.hasOwn(fields, 'spawnTicks')) out.spawnTicks = requireInt(fields.spawnTicks, spawnerOverrideBounds.spawnTicks, `${where}.spawnTicks`);
   if (Object.hasOwn(fields, 'garrison')) out.garrison = requireInt(fields.garrison, spawnerOverrideBounds.garrison, `${where}.garrison`);
+  if (Object.hasOwn(fields, 'material')) out.material = parseMaterial(fields.material, `${where}.material`);
+  if (Object.hasOwn(fields, 'health')) out.health = requireInt(fields.health, towerHealthBounds, `${where}.health`);
   return out;
 }
 
@@ -512,10 +559,8 @@ function parseMechanics(value: unknown, where: string): ScenarioMechanics {
     }
   }
   const out: ScenarioMechanics = {};
-  for (const key of known as MechanicId[]) {
-    if (!Object.hasOwn(fields, key)) continue;
-    out[key] = mechanicRegistry[key].parse(fields[key], `${where}.${key}`);
-  }
+  if (Object.hasOwn(fields, 'objective')) out.objective = mechanicRegistry.objective.parse(fields.objective, `${where}.objective`);
+  if (Object.hasOwn(fields, 'fire')) out.fire = mechanicRegistry.fire.parse(fields.fire, `${where}.fire`);
   return out;
 }
 
@@ -769,6 +814,9 @@ export function resolveScenarioConfig(
   const config = buildMatchConfig(map, mode, resolved.rules, resolved.content, settings);
   if (manifest.mechanics?.objective) {
     config.objective = { kind: manifest.mechanics.objective.kind };
+  }
+  if (manifest.mechanics?.fire) {
+    config.fire = { ...manifest.mechanics.fire };
   }
   if (manifest.id !== defaultScenarioId) {
     config.scenario = { id: manifest.id, version: manifest.version };
