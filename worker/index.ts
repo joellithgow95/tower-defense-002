@@ -6,7 +6,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import type { ClientMessage, ServerMessage } from '../src/net/protocol';
 import { TURN_MS } from '../src/net/protocol';
-import { RoomCore } from '../src/net/room';
+import { RoomCore, advanceTurnClock } from '../src/net/room';
 
 interface Env { ROOMS: DurableObjectNamespace<Room> }
 
@@ -27,7 +27,8 @@ export class Room extends DurableObject<Env> {
   private core = new RoomCore();
   /** The socket each client id is currently using; a reconnect replaces the old one. */
   private sockets = new Map<string, WebSocket>();
-  private clock: ReturnType<typeof setInterval> | null = null;
+  private clock: ReturnType<typeof setTimeout> | null = null;
+  private lastTurnAt: number | null = null;
 
   async fetch(): Promise<Response> {
     const { 0: browser, 1: server } = new WebSocketPair();
@@ -65,9 +66,29 @@ export class Room extends DurableObject<Env> {
     return new Response(null, { status: 101, webSocket: browser });
   }
 
-  /** Tick only during a match with someone connected, so an empty room costs nothing and pauses. */
+  /** Tick only during a match with someone connected, using wall-clock catch-up so edge timer drift never slows the game. */
   private updateClock() {
-    if (this.core.running && !this.clock) this.clock = setInterval(() => { this.core.turn(); this.updateClock(); }, TURN_MS);
-    else if (!this.core.running && this.clock) { clearInterval(this.clock); this.clock = null; }
+    if (this.core.running && !this.clock) {
+      this.lastTurnAt = Date.now();
+      this.scheduleClock(TURN_MS);
+    } else if (!this.core.running) {
+      if (this.clock) { clearTimeout(this.clock); this.clock = null; }
+      this.lastTurnAt = null;
+    }
+  }
+
+  private scheduleClock(delayMs: number) {
+    this.clock = setTimeout(() => {
+      this.clock = null;
+      if (!this.core.running) {
+        this.lastTurnAt = null;
+        return;
+      }
+      const next = advanceTurnClock(this.lastTurnAt, Date.now(), TURN_MS);
+      this.lastTurnAt = next.nextLastTurnAt;
+      if (next.turns > 0) this.core.turn(next.turns);
+      if (this.core.running) this.scheduleClock(next.delayMs);
+      else this.lastTurnAt = null;
+    }, delayMs);
   }
 }

@@ -6,9 +6,9 @@ import { configFor } from '../src/core/maps';
 import { SCENARIO_VERSION, defaultScenarioId } from '../src/core/scenario';
 import { configForScenario } from '../src/core/scenarios';
 import type { MatchSettings } from '../src/core/types';
-import { Lockstep } from '../src/net/lockstep';
-import type { ClientMessage, ServerMessage } from '../src/net/protocol';
-import { RoomCore } from '../src/net/room';
+import { Lockstep, paceOnline } from '../src/net/lockstep';
+import { TURN_MS, TURN_TICKS, type ClientMessage, type ServerMessage } from '../src/net/protocol';
+import { RoomCore, advanceTurnClock } from '../src/net/room';
 
 /** A browser: an inbox the test empties when it likes, and a match once the server starts one. */
 class FakeBrowser {
@@ -141,11 +141,11 @@ describe('online play', () => {
     for (const x of [a, b]) x.catchUp();
     // Walk player 0 east along the causeway until the gate is in reach, then take hold (5 is cleaned to 1).
     a.send({ t: 'action', action: { type: 'spirit-move', player: 0, x: 1, y: 0 } });
-    for (let turn = 0; turn < 60 && a.state.spirits[0].x < 8.6 * 60_000; turn++) { room.turn(); a.catchUp(); b.catchUp(); }
+    for (let turn = 0; turn < Math.ceil(360 / TURN_TICKS) && a.state.spirits[0].x < 8.6 * 60_000; turn++) { room.turn(); a.catchUp(); b.catchUp(); }
     a.send({ t: 'action', action: { type: 'spirit-move', player: 0, x: 0, y: 0 } });
     a.send({ t: 'action', action: { type: 'hold', player: 0, x: 10, y: 5, way: 5 } });
     a.send({ t: 'action', action: { type: 'hold', player: 0, x: 'ten' as unknown as number, y: 5, way: 1 } });
-    for (let turn = 0; turn < 70; turn++) { room.turn(); a.catchUp(); b.catchUp(); }
+    for (let turn = 0; turn < Math.ceil(420 / TURN_TICKS); turn++) { room.turn(); a.catchUp(); b.catchUp(); }
     for (const x of [a, b]) expect(x.state.machines[0].open).toBe(true);
     expect(fingerprint(a.state)).toBe(fingerprint(b.state));
     expect([a, b].some((x) => x.desync)).toBe(false);
@@ -455,5 +455,60 @@ describe('online play', () => {
     const wrongVersion = configForScenario('stronghold-trial', { map: 'rocky-pass', mode: 'duel' });
     wrongVersion.scenario = { id: 'stronghold-trial', version: SCENARIO_VERSION + 1 };
     expect(() => new Lockstep(start, wrongVersion)).toThrow(/v1/);
+  });
+
+  it('keeps server turn speed locked to wall clock on delayed timers and never stalls on frozen Date.now()', () => {
+    expect(advanceTurnClock(null, 1000, TURN_MS)).toEqual({ turns: 0, nextLastTurnAt: 1000, delayMs: TURN_MS });
+    // Exact boundary.
+    expect(advanceTurnClock(1000, 1000 + TURN_MS, TURN_MS)).toEqual({ turns: 1, nextLastTurnAt: 1000 + TURN_MS, delayMs: TURN_MS });
+    // Slight early wakeup (within 4 ms tolerance) closes one turn on the grid.
+    expect(advanceTurnClock(1000, 1000 + TURN_MS - 2, TURN_MS)).toEqual({ turns: 1, nextLastTurnAt: 1000 + TURN_MS, delayMs: TURN_MS + 2 });
+    // Very early wakeup waits for the remainder of the turn window.
+    expect(advanceTurnClock(1000, 1010, TURN_MS)).toEqual({ turns: 0, nextLastTurnAt: 1000, delayMs: TURN_MS - 10 });
+    // Delayed edge timer (160 ms elapsed at 50 ms/turn) catches up 3 turns at once and keeps residual aligned.
+    expect(advanceTurnClock(1000, 1160, TURN_MS)).toEqual({ turns: 3, nextLastTurnAt: 1150, delayMs: 40 });
+    // Huge stall clamps catch-up turns and resets baseline to now.
+    expect(advanceTurnClock(1000, 5000, TURN_MS, 20)).toEqual({ turns: 20, nextLastTurnAt: 5000, delayMs: TURN_MS });
+    // Frozen Date.now() across a pure timer callback still advances 1 turn so rooms never stall.
+    expect(advanceTurnClock(1000, 1000, TURN_MS)).toEqual({ turns: 1, nextLastTurnAt: 1000, delayMs: TURN_MS });
+
+    // RoomCore.turn(n) advances upTo in one turn message and stays in sync across browsers.
+    const room = new RoomCore(seeded(21));
+    const [a, b] = [new FakeBrowser('a', room), new FakeBrowser('b', room)];
+    a.connect(); b.connect();
+    a.send({ t: 'start' });
+    a.send({ t: 'action', action: { type: 'spirit-move', player: 0, x: 1, y: 0 } });
+    room.turn(4);
+    a.catchUp(); b.catchUp();
+    expect(a.state.tick).toBe(4 * TURN_TICKS);
+    expect(fingerprint(a.state)).toBe(fingerprint(b.state));
+  });
+
+  it('paces confirmed online ticks smoothly at 1 tick/frame at 60 Hz instead of bursting whole turns', () => {
+    // Simulate a 60 Hz browser receiving 1 turn (3 ticks) every 3 frames (50 ms), starting with 2 starved frames.
+    let behind = 0;
+    let owed = 0;
+    const stepsPerFrame: number[] = [];
+    for (let frame = 0; frame < 18; frame++) {
+      if (frame >= 2 && (frame - 2) % TURN_TICKS === 0) behind += TURN_TICKS;
+      const p = paceOnline(1 / 60, behind, owed, 60);
+      expect(p.racing).toBe(false);
+      owed = p.owed;
+      behind -= p.steps;
+      stepsPerFrame.push(p.steps);
+    }
+    // After the first turn arrives on frame 2, every single frame steps smoothly at 1 tick (never 3-0-0 bursts!).
+    expect(stepsPerFrame.slice(2)).toEqual(Array(16).fill(1));
+
+    // When jitter drops two turns at once (behind = 6), playback gently speeds up without dumping all 6 ticks on one frame.
+    const jitter = paceOnline(1 / 60, 2 * TURN_TICKS, 0, 60);
+    expect(jitter.racing).toBe(false);
+    expect(jitter.steps).toBe(1);
+
+    // When far behind (hidden tab / reconnect), racing mode fast-forwards cleanly leaving one turn of buffer.
+    const catchup = paceOnline(1 / 60, 50, 0, 60);
+    expect(catchup.racing).toBe(true);
+    expect(catchup.steps).toBe(50 - TURN_TICKS);
+    expect(catchup.owed).toBe(0);
   });
 });

@@ -10,7 +10,7 @@ import { CELL, avatarAttackTarget, avatarIgniteTarget, createMatch, isAvatarTarg
 import type { Action, Config, EmbodimentMechanicConfig, FireMechanicConfig, GameEvent, MapDef } from '../src/core/types';
 import { problems } from '../src/core/validate';
 import { Lockstep } from '../src/net/lockstep';
-import type { ClientMessage, ServerMessage } from '../src/net/protocol';
+import { TURN_TICKS, type ClientMessage, type ServerMessage } from '../src/net/protocol';
 import { RoomCore } from '../src/net/room';
 
 const BASE_EMBODIMENT: EmbodimentMechanicConfig = {
@@ -683,15 +683,17 @@ describe('embodiment mechanic: online lockstep sync, RoomCore cleaning and v5 re
     a.send({ t: 'setup', scenario: 'woodland-siege', map: 'rocky-pass', mode: 'duel' });
     a.send({ t: 'start' });
 
-    for (let turn = 0; turn < 260; turn++) {
+    const totalTurns = Math.ceil(1560 / TURN_TICKS);
+    const scale = 6 / TURN_TICKS;
+    for (let turn = 0; turn < totalTurns; turn++) {
       // Build wooden towers on both sides, launch troops, then enter embodied mode and engage.
-      if (turn === 2) {
+      if (turn === Math.round(2 * scale)) {
         a.send({ t: 'action', action: { type: 'spirit-mode', player: 0, mode: 'cursor' } });
         a.send({ t: 'action', action: { type: 'build', player: 0, tower: 'archer', x: 3, y: 5 } });
         b.send({ t: 'action', action: { type: 'spirit-mode', player: 1, mode: 'cursor' } });
         b.send({ t: 'action', action: { type: 'build', player: 1, tower: 'archer', x: 18, y: 5 } });
       }
-      if (turn === 5) {
+      if (turn === Math.round(5 * scale)) {
         // Spoofed player id & malformed coordinates must be cleaned/dropped consistently by RoomCore.
         b.send({ t: 'action', action: { type: 'spirit-mode', player: 0, mode: 'embodied' } });
         b.send({ t: 'action', action: { type: 'avatar-ability', player: 0, x: 3.5 as number, y: 5 } });
@@ -699,36 +701,36 @@ describe('embodiment mechanic: online lockstep sync, RoomCore cleaning and v5 re
         a.send({ t: 'action', action: { type: 'spirit-move', player: 0, x: 1, y: 0 } });
         b.send({ t: 'action', action: { type: 'spirit-move', player: 1, x: -1, y: 0 } });
       }
-      if (turn === 45 || turn === 90) {
-        // Launch trained troops (barracks trains every 240 ticks = 40 turns) so embodied avatars strike enemy troops!
+      if (turn === Math.round(45 * scale) || turn === Math.round(90 * scale)) {
+        // Launch trained troops (barracks trains every 240 ticks) so embodied avatars strike enemy troops!
         a.send({ t: 'action', action: { type: 'launch', player: 0, target: 1 } });
         b.send({ t: 'action', action: { type: 'launch', player: 1, target: 0 } });
       }
-      if (turn >= 50 && turn % 5 === 0) {
+      if (turn >= Math.round(50 * scale) && turn % Math.round(5 * scale) === 0) {
         a.send({ t: 'action', action: { type: 'avatar-attack', player: 0 } });
         b.send({ t: 'action', action: { type: 'avatar-attack', player: 1 } });
         a.send({ t: 'action', action: { type: 'avatar-ability', player: 0 } });
         b.send({ t: 'action', action: { type: 'avatar-ability', player: 1 } });
       }
-      if (turn === 70) {
+      if (turn === Math.round(70 * scale)) {
         // Briefly switch back to spirit mode, then back to embodied.
         a.send({ t: 'action', action: { type: 'spirit-mode', player: 0, mode: 'walk' } });
       }
-      if (turn === 75) {
+      if (turn === Math.round(75 * scale)) {
         a.send({ t: 'action', action: { type: 'spirit-mode', player: 0, mode: 'embodied' } });
         a.send({ t: 'action', action: { type: 'spirit-move', player: 0, x: 1, y: 0 } });
       }
       room.turn();
       a.catchUp();
-      if (turn < 120 || turn > 150) b.catchUp();
-      if (turn === 120) { room.leave('b'); b.inbox = []; b.game = null; }
-      if (turn === 150) b.connect();
-      if (turn === 180) spectator.connect();
-      if (turn >= 180) spectator.catchUp();
+      if (turn < Math.round(120 * scale) || turn > Math.round(150 * scale)) b.catchUp();
+      if (turn === Math.round(120 * scale)) { room.leave('b'); b.inbox = []; b.game = null; }
+      if (turn === Math.round(150 * scale)) b.connect();
+      if (turn === Math.round(180 * scale)) spectator.connect();
+      if (turn >= Math.round(180 * scale)) spectator.catchUp();
     }
     for (const browser of [a, b, spectator]) browser.catchUp();
 
-    expect(a.game!.match.state.tick).toBe(260 * 6);
+    expect(a.game!.match.state.tick).toBe(totalTurns * TURN_TICKS);
     // Confirm embodied combat, ignite, death and respawn actually happened during the online match!
     expect(a.events.some((e) => e.type === 'avatar-attack')).toBe(true);
     expect(a.events.some((e) => e.type === 'avatar-ability')).toBe(true);
@@ -863,33 +865,34 @@ describe('avatar-breach scenario pack: validation, bots, v5 replay and full comb
     a.send({ t: 'setup', scenario: 'avatar-breach', map: 'rocky-pass', mode: 'duel' });
     a.send({ t: 'start' });
 
-    for (let turn = 0; turn < 560; turn++) {
-      // Wait for starting barracks to train local defenders (~240 ticks = 40 turns), build wooden archer on P1 side.
-      if (turn === 5) {
+    const scale = 6 / TURN_TICKS;
+    for (let turn = 0; turn < Math.round(560 * scale); turn++) {
+      // Wait for starting barracks to train local defenders (~240 ticks), build wooden archer on P1 side.
+      if (turn === Math.round(5 * scale)) {
         b.send({ t: 'action', action: { type: 'spirit-mode', player: 1, mode: 'cursor' } });
         b.send({ t: 'action', action: { type: 'build', player: 1, tower: 'archer', x: 18, y: 5 } });
       }
-      if (turn === 50) {
+      if (turn === Math.round(50 * scale)) {
         // Player 0 embodies, rallies local defenders behind the avatar, and marches east toward Player 1's wooden archer at (18, 5).
         a.send({ t: 'action', action: { type: 'spirit-mode', player: 0, mode: 'embodied' } });
         a.send({ t: 'action', action: { type: 'garrison-order', player: 0, order: 'rally' } });
         a.send({ t: 'action', action: { type: 'spirit-move', player: 0, x: 1, y: 0 } });
       }
-      if (turn === 60) {
+      if (turn === Math.round(60 * scale)) {
         // Player 1 sends local defenders to assault so embodied avatar and rallied squad clash along the lane.
         b.send({ t: 'action', action: { type: 'garrison-order', player: 1, order: 'assault', target: 0 } });
       }
-      if (turn >= 70 && turn <= 160 && turn % 4 === 0) {
+      if (turn >= Math.round(70 * scale) && turn <= Math.round(160 * scale) && turn % Math.round(4 * scale) === 0) {
         a.send({ t: 'action', action: { type: 'avatar-attack', player: 0 } });
         a.send({ t: 'action', action: { type: 'avatar-ability', player: 0, x: 18, y: 5 } });
       }
       room.turn();
       a.catchUp();
-      if (turn < 240 || turn > 280) b.catchUp();
-      if (turn === 240) { room.leave('b'); b.inbox = []; b.game = null; }
-      if (turn === 280) b.connect();
-      if (turn === 360) spectator.connect();
-      if (turn >= 360) spectator.catchUp();
+      if (turn < Math.round(240 * scale) || turn > Math.round(280 * scale)) b.catchUp();
+      if (turn === Math.round(240 * scale)) { room.leave('b'); b.inbox = []; b.game = null; }
+      if (turn === Math.round(280 * scale)) b.connect();
+      if (turn === Math.round(360 * scale)) spectator.connect();
+      if (turn >= Math.round(360 * scale)) spectator.catchUp();
     }
     for (const browser of [a, b, spectator]) browser.catchUp();
 
