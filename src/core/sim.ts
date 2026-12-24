@@ -185,18 +185,17 @@ function disengageTroop(t: Troop, byUid: Map<number, Troop>, meleeTicks: number)
 }
 
 /** Deterministic anchor position for garrison mobilization orders when no explicit (x, y) is given. */
-function garrisonAnchor(s: State, player: Player): { x: number; y: number; followAvatar: boolean } {
+function garrisonAnchor(s: State, player: Player): { x: number; y: number; follow?: 'avatar' | 'spirit' } {
   const sp = s.spirits[player];
   if (sp.mode === 'embodied' && sp.avatar?.status === 'active') {
-    return { x: sp.avatar.x, y: sp.avatar.y, followAvatar: true };
+    return { x: sp.avatar.x, y: sp.avatar.y, follow: 'avatar' };
   }
   if (sp.mode === 'walk') {
-    return { x: sp.x, y: sp.y, followAvatar: true };
+    return { x: sp.x, y: sp.y, follow: 'spirit' };
   }
   return {
     x: (sp.wispCell % s.width) * CELL,
     y: Math.floor(sp.wispCell / s.width) * CELL,
-    followAvatar: false,
   };
 }
 
@@ -243,7 +242,7 @@ export function mobilizeDefenders(
     t.role = 'march';
     t.target = target;
     delete t.rallyCell;
-    delete t.rallyFollowAvatar;
+    delete t.rallyFollow;
   }
   return candidates.length;
 }
@@ -584,7 +583,7 @@ function apply(s: State, cfg: Config, a: Action, events: GameEvent[]) {
 
     if (a.order === 'rally') {
       const blocked = blockedCells(s, cfg);
-      let ax: number, ay: number, destCell: number, followAvatar: boolean;
+      let ax: number, ay: number, destCell: number, follow: 'avatar' | 'spirit' | undefined;
       if (a.x !== undefined || a.y !== undefined) {
         if (!Number.isInteger(a.x) || !Number.isInteger(a.y) || a.x! < 0 || a.y! < 0 || a.x! >= s.width || a.y! >= s.height) {
           return refuse('outside');
@@ -594,12 +593,12 @@ function apply(s: State, cfg: Config, a: Action, events: GameEvent[]) {
         ax = a.x! * CELL;
         ay = a.y! * CELL;
         destCell = cell;
-        followAvatar = false;
+        follow = undefined;
       } else {
         const anchor = garrisonAnchor(s, a.player);
         ax = anchor.x;
         ay = anchor.y;
-        followAvatar = anchor.followAvatar;
+        follow = anchor.follow;
         const nearest = nearestWalkableCell(s, blocked, ax, ay);
         if (nearest === null) return refuse('bad-move');
         destCell = nearest;
@@ -616,7 +615,8 @@ function apply(s: State, cfg: Config, a: Action, events: GameEvent[]) {
         disengageTroop(t, byUid, gar.meleeTicks);
         t.role = 'rally';
         t.rallyCell = destCell;
-        t.rallyFollowAvatar = followAvatar;
+        if (follow) t.rallyFollow = follow;
+        else delete t.rallyFollow;
       }
       events.push({ type: 'garrison-order', player: a.player, order: 'rally', count: recruited.length, cell: destCell });
       return;
@@ -631,7 +631,7 @@ function apply(s: State, cfg: Config, a: Action, events: GameEvent[]) {
         disengageTroop(t, byUid, gar.meleeTicks);
         t.role = 'defend';
         delete t.rallyCell;
-        delete t.rallyFollowAvatar;
+        delete t.rallyFollow;
       }
       events.push({ type: 'garrison-order', player: a.player, order: 'defend', count: recalled.length });
       return;
@@ -671,7 +671,7 @@ function apply(s: State, cfg: Config, a: Action, events: GameEvent[]) {
         t.role = 'march';
         t.target = a.target;
         delete t.rallyCell;
-        delete t.rallyFollowAvatar;
+        delete t.rallyFollow;
       }
       events.push({ type: 'garrison-order', player: a.player, order: 'assault', count: selected.length, target: a.target });
       return;
@@ -893,21 +893,25 @@ function withinCellRadius(s: State, cell: number, pos: { x: number; y: number },
   return dx * dx + dy * dy <= radiusSq;
 }
 
-/** Update rally destinations for troops following an active embodied avatar or walking spirit. */
+/** Update rally destinations for troops following an embodied avatar or a walking spirit. */
 function updateRallyDestinations(s: State, cfg: Config, blocked: boolean[]) {
   if (!cfg.garrisons?.localDefenders) return;
   for (const t of s.troops) {
     if (t.hp <= 0 || t.role !== 'rally') continue;
-    if (t.rallyFollowAvatar) {
+    if (t.rallyFollow === 'avatar') {
       const sp = s.spirits[t.player];
-      if (!sp || !alive(s, t.player)) {
-        t.rallyFollowAvatar = false;
-      } else if (sp.avatar?.status === 'dead') {
-        // Avatar died: hold the last rallyCell cleanly rather than teleporting.
-        t.rallyFollowAvatar = false;
-      } else if (sp.mode === 'embodied' && sp.avatar?.status === 'active') {
+      if (!sp || !alive(s, t.player) || !sp.avatar || sp.avatar.status === 'dead') {
+        // Avatar died (or player fell): hold the last rallyCell cleanly rather than teleporting.
+        delete t.rallyFollow;
+      } else if (sp.avatar.status === 'active') {
         const next = nearestWalkableCell(s, blocked, sp.avatar.x, sp.avatar.y);
         if (next !== null) t.rallyCell = next;
+      }
+      // When avatar.status === 'suspended' (player returned briefly to spirit view), hold at the forward avatar position.
+    } else if (t.rallyFollow === 'spirit') {
+      const sp = s.spirits[t.player];
+      if (!sp || !alive(s, t.player)) {
+        delete t.rallyFollow;
       } else if (sp.mode === 'walk') {
         const next = nearestWalkableCell(s, blocked, sp.x, sp.y);
         if (next !== null) t.rallyCell = next;
@@ -1354,8 +1358,8 @@ function damageAvatar(s: State, cfg: Config, target: Player, damage: number, eve
   }
   if (cfg.garrisons?.localDefenders) {
     for (const t of s.troops) {
-      if (t.player === target && t.role === 'rally' && t.rallyFollowAvatar) {
-        t.rallyFollowAvatar = false;
+      if (t.player === target && t.role === 'rally' && t.rallyFollow === 'avatar') {
+        delete t.rallyFollow;
       }
     }
   }
