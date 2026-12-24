@@ -52,6 +52,14 @@
         <label>Your name <input id="name" autocomplete="nickname" /></label>
         <label>Map <select id="room-map"></select></label>
         <label>Format <select id="room-mode"></select></label>
+        <button id="balance-toggle" aria-expanded="false" aria-controls="room-balance">Match settings</button>
+        <form id="room-balance" hidden novalidate>
+          <label>Preset <select id="balance-preset"></select></label>
+          <p>Blank fields use the preset values shown. 60 ticks = 1 second.</p>
+          <div id="balance-fields"></div>
+          <p id="balance-status" role="status"></p>
+          <nav><button id="balance-apply" type="submit">Apply settings</button><button id="balance-reset" type="button">Reset defaults</button></nav>
+        </form>
         <ol id="seats" class="seats"></ol>
         <p id="watching"></p>
         <p id="lobby-note"></p>

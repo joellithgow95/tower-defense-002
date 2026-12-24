@@ -36,6 +36,14 @@ npm run sim -- 3 --preset quick-start --overrides balance.json
 
 The selected preset replaces the given defaults, then the individual overrides replace the given preset values. In this example, starting gold is 90, income remains four gold per income tick, soldier health is eight, and the barracks trains every three seconds. Leave out any fields you want to keep as they are. The simulator prints the settings used alongside each experimental result.
 
+## Try settings in an online room
+
+Host a game, open **Match settings** in the lobby, and choose a preset. Enter individual changes in the numbered fields, leaving blank fields at their shown preset values. Select **Apply settings** before starting the match. Everyone in the room sees the confirmed choices, and only the host can edit them. Use **Reset defaults** to return to normal balance.
+
+A match keeps the configuration with which it started, including when a player reconnects. Returning to the lobby keeps the previous settings for the next experiment. The match's bug report contains its effective configuration and can be replayed locally.
+
+The lobby exposes starting gold, income, castle health, troop health/speed/damage/bounty and spawner training intervals. The simulator supports the additional fields below.
+
 ## Allowed fields
 
 Values must be whole numbers within the ranges below. All times ending in `Ticks` are sixtieths of a second. Speeds are thousandths of a cell per second, and shooter ranges are thousandths of a cell.

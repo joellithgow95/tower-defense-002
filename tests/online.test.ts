@@ -1,7 +1,9 @@
 /** Online play with no network: a real RoomCore, several Lockstep browsers, and messages delivered late or in bursts. */
 import { describe, expect, it } from 'vitest';
-import { fingerprint } from '../src/core/match';
+import { defaultMatchSettings } from '../src/core/config';
+import { fingerprint, runReplay } from '../src/core/match';
 import { configFor } from '../src/core/maps';
+import type { MatchSettings } from '../src/core/types';
 import { Lockstep } from '../src/net/lockstep';
 import type { ClientMessage, ServerMessage } from '../src/net/protocol';
 import { RoomCore } from '../src/net/room';
@@ -11,6 +13,7 @@ class FakeBrowser {
   inbox: ServerMessage[] = [];
   game: Lockstep | null = null;
   seat: number | null = null;
+  settings: MatchSettings | null = null;
   desync = false;
   constructor(readonly id: string, readonly room: RoomCore) {}
   connect(build = 'test') { return this.room.join(this.id, this.id, build, (m) => this.inbox.push(structuredClone(m))); }
@@ -18,8 +21,12 @@ class FakeBrowser {
   /** Read every waiting message, then run as far as the server allows. */
   catchUp() {
     for (const m of this.inbox.splice(0)) {
-      if (m.t === 'room') this.seat = m.you;
-      if (m.t === 'start') this.game = new Lockstep(m, configFor(m));
+      if (m.t === 'room') {
+        this.seat = m.you;
+        this.settings = m.settings;
+        if (m.phase === 'lobby') this.game = null;
+      }
+      if (m.t === 'start') this.game = new Lockstep(m, configFor(m, m.settings));
       if (m.t === 'turn') this.game?.receive(m);
       if (m.t === 'desync') this.desync = true;
     }
@@ -177,6 +184,130 @@ describe('online play', () => {
     expect(room.phase).toBe('lobby');
     a.send({ t: 'start' });
     expect(room.phase).toBe('playing');
+  });
+
+  it('shares host-selected settings, rejects guest and malformed edits, and keeps settings after the match', () => {
+    const room = new RoomCore(seeded(10));
+    const [a, b] = [new FakeBrowser('a', room), new FakeBrowser('b', room)];
+    a.connect(); b.connect();
+    a.catchUp(); b.catchUp();
+    expect([a.settings, b.settings]).toEqual([defaultMatchSettings, defaultMatchSettings]);
+    const selected: MatchSettings = { preset: 'quick-start', overrides: { rules: { startingGold: 235, baseHealth: 130 } } };
+    a.send({ t: 'settings', settings: selected });
+    b.send({ t: 'settings', settings: defaultMatchSettings });
+    // Wrong shapes, unknown presets, forbidden fields, invalid numbers and oversized junk all leave settings intact.
+    const invalid = [
+      null,
+      [],
+      { preset: 'missing' },
+      { preset: 'default', overrides: { rules: { incomeTicks: 0 } } },
+      { preset: 'default', overrides: { troops: { soldier: { speed: 1.5 } } } },
+      { preset: 'default', overrides: { towers: { nonexistent: { cost: 5 } } } },
+      { preset: 'default', overrides: { towers: { archer: { kind: 'spawner' } } } },
+      { preset: 'default', junk: 'x'.repeat(3000) },
+    ];
+    for (const settings of invalid) a.send({ t: 'settings', settings: settings as MatchSettings });
+    a.catchUp(); b.catchUp();
+    expect([a.settings, b.settings]).toEqual([selected, selected]);
+
+    a.send({ t: 'start' });
+    a.send({ t: 'settings', settings: defaultMatchSettings }); // Match settings are frozen.
+    b.send({ t: 'settings', settings: defaultMatchSettings });
+    a.catchUp(); b.catchUp();
+    for (const x of [a, b]) {
+      expect(x.state.gold).toEqual([235, 235]);
+      expect(x.state.baseHealth).toEqual([130, 130]);
+    }
+    a.send({ t: 'lobby' });
+    a.catchUp(); b.catchUp();
+    expect([a.settings, b.settings]).toEqual([selected, selected]);
+    expect(room.phase).toBe('lobby');
+    a.send({ t: 'settings', settings: defaultMatchSettings });
+    a.send({ t: 'start' });
+    a.catchUp(); b.catchUp();
+    const defaults = configFor({ map: 'rocky-pass', mode: 'duel' });
+    for (const x of [a, b]) {
+      expect(x.settings).toEqual(defaultMatchSettings);
+      expect(x.game!.config.rules).toEqual(defaults.rules);
+      expect(x.state.gold).toEqual([defaults.rules.startingGold, defaults.rules.startingGold]);
+    }
+  });
+
+  it('reconnects and replays with the exact settings from match start', () => {
+    const room = new RoomCore(seeded(11));
+    const [a, b, c] = ['a', 'b', 'c'].map((id) => new FakeBrowser(id, room));
+    const settings: MatchSettings = {
+      preset: 'quick-start',
+      overrides: {
+        rules: { startingGold: 90, goldPerIncome: 8, incomeTicks: 30, baseHealth: 120, launchGapTicks: 6 },
+        troops: { soldier: { health: 12, speed: 1700, damage: 2 } },
+        towers: { barracks: { spawnTicks: 6 } },
+      },
+    };
+    a.connect(); b.connect();
+    a.send({ t: 'settings', settings });
+    a.send({ t: 'start' });
+    a.catchUp(); b.catchUp();
+    a.send({ t: 'action', action: { type: 'spirit-mode', player: 0, mode: 'cursor' } });
+    a.send({ t: 'action', action: { type: 'build', player: 0, tower: 'archer', x: 1, y: 4 } });
+    for (let turn = 0; turn < 300; turn++) {
+      if (turn % 20 === 2) a.send({ t: 'action', action: { type: 'launch', player: 0, target: 1 } });
+      if (turn === 50) { room.leave('b'); b.inbox = []; b.game = null; }
+      if (turn === 60) a.send({ t: 'settings', settings: defaultMatchSettings });
+      if (turn === 70) b.connect();
+      if (turn === 90) c.connect();
+      room.turn();
+      a.catchUp(); b.catchUp(); c.catchUp();
+    }
+    expect(b.seat).toBe(1);
+    expect(c.seat).toBeNull();
+    for (const x of [a, b, c]) {
+      expect(x.settings).toEqual(settings);
+      expect(x.game!.config.rules).toMatchObject(settings.overrides!.rules!);
+      expect(x.game!.config.content.troops.soldier).toMatchObject(settings.overrides!.troops!.soldier);
+      expect(x.game!.config.content.towers.barracks).toMatchObject(settings.overrides!.towers!.barracks);
+      expect(x.game!.config).toEqual(a.game!.config);
+      expect(fingerprint(x.state)).toBe(fingerprint(a.state));
+      const replay = JSON.parse(JSON.stringify(x.game!.match.replay()));
+      expect(replay.config).toEqual(a.game!.config);
+      expect(fingerprint(runReplay(replay))).toBe(fingerprint(x.state));
+      expect(x.desync).toBe(false);
+    }
+  });
+
+  it('copies settings on input and for each recipient', () => {
+    const room = new RoomCore(seeded(12));
+    room.join('a', 'a', 'test', (m) => {
+      if (m.t === 'room' || m.t === 'start') {
+        if (m.settings.overrides?.rules) m.settings.overrides.rules.startingGold = 1;
+      }
+    });
+    const b = new FakeBrowser('b', room);
+    b.connect(); b.catchUp();
+    const selected: MatchSettings = { preset: 'default', overrides: { rules: { startingGold: 200 } } };
+    room.receive('a', { t: 'settings', settings: selected });
+    selected.overrides!.rules!.startingGold = 2;
+    b.catchUp();
+    expect(b.settings?.overrides?.rules?.startingGold).toBe(200);
+    room.receive('a', { t: 'start' });
+    b.catchUp();
+    expect(b.state.gold).toEqual([200, 200]);
+  });
+
+  it('keeps a paused match on the original build even when all browsers have disconnected', () => {
+    const room = new RoomCore(seeded(13));
+    const a = new FakeBrowser('a', room);
+    a.connect('v1');
+    a.send({ t: 'settings', settings: { preset: 'quick-start' } });
+    a.send({ t: 'start' });
+    room.leave('a');
+    expect(room.running).toBe(false);
+    a.inbox = [];
+    expect(a.connect('v2')).toBe(false);
+    expect(a.inbox).toContainEqual(expect.objectContaining({ t: 'error' }));
+    expect(a.connect('v1')).toBe(true);
+    a.catchUp();
+    expect(a.settings).toEqual({ preset: 'quick-start' });
   });
 
   it('plays the map the host picks, on every browser, with a seat for each player', () => {

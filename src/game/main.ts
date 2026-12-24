@@ -16,6 +16,7 @@ import { BACK_BUTTON, BUTTON_LABELS, SELECT_BUTTON, SETTINGS_BUTTON, defaults, l
 import { createControllerSettings } from './controller-settings';
 import { createSingleGamepadInput } from './gamepad';
 import { createLocalControllers } from './local-controllers';
+import { createLobbySettings } from './lobby-settings';
 import { createMapPicker } from './map-picker';
 import { createMenu, readInvite, type MenuScreen } from './menu';
 import { PLAYER_COLORS, modelThemeFor } from './models';
@@ -270,6 +271,7 @@ function showKit() {
   for (const c of cards) {
     c.button.hidden = local || !kit.includes(c.id);
     if (!c.button.hidden) c.key.textContent = String(++n);
+    c.cost.textContent = `${config.content.towers[c.id].cost} gold`;
   }
   if (!kit.includes(selected)) selected = kit[0];
 }
@@ -289,7 +291,7 @@ const cards = Object.entries(content.towers).map(([id, def], i) => {
   button.append(def.label, ' ', key, document.createElement('br'), cost);
   button.onclick = () => (selected = id);
   $('cards').append(button);
-  return { id, def, button, key };
+  return { id, button, key, cost };
 });
 
 const setupPicker = createMapPicker($('map') as HTMLSelectElement, $('mode') as HTMLSelectElement, preview);
@@ -952,6 +954,8 @@ const roomPicker = createMapPicker($('room-map') as HTMLSelectElement, $('room-m
   net?.send({ t: 'setup', ...setup });
 });
 
+const lobbySettings = createLobbySettings((settings) => net?.send({ t: 'settings', settings }));
+
 function updateRoomStatus(text: string) {
   roomStatus = text;
   $('room-status').textContent = text;
@@ -966,6 +970,7 @@ function drawLobby() {
   $('room-controls').hidden = false;
   $('room-controls').inert = false;
   roomPicker.show(room);
+  lobbySettings.show(room.settings, room.host);
   ($('room-map') as HTMLSelectElement).disabled = !room.host;
   ($('room-mode') as HTMLSelectElement).disabled = !room.host;
   $('start').hidden = !room.host;
@@ -1000,22 +1005,26 @@ function seatButton(p: Player, text: string, seat: number | null) {
 function onServer(m: ServerMessage) {
   if (m.t === 'room') {
     const spirits = m.seats.map((seat) => seat.spirit);
-    const lobbyChanged = !room || room.map !== m.map || room.mode !== m.mode || room.phase !== m.phase || room.seats.some((seat, p) => seat.spirit !== spirits[p]);
+    const lobbyChanged = !room || room.map !== m.map || room.mode !== m.mode || room.phase !== m.phase || JSON.stringify(room.settings) !== JSON.stringify(m.settings) || room.seats.some((seat, p) => seat.spirit !== spirits[p]);
     if (room && room.mode !== m.mode && room.you !== null && m.you === null) {
       seatNotice = 'The host changed the format. Choose an open seat to play.';
     } else if (m.you !== null) {
       seatNotice = '';
     }
+    const previousSeat = me;
     room = m;
     me = m.you ?? -1;
     if (m.phase === 'lobby' && lobbyChanged) {
       lock = null;
       if (supports(m.map, m.mode)) {
-        const preview = withSpirits(configFor(m), spirits);
+        const preview = withSpirits(configFor(m, m.settings), spirits);
         show(new Match(preview), preview);
       }
     }
-    else buildBadges();
+    else if (m.phase === 'playing' && lock && previousSeat !== me) {
+      // A reconnect gets the match before its seat. Refresh the local kit, aim and cursor for the confirmed seat.
+      show(lock.match, lock.config);
+    } else buildBadges();
     drawLobby();
   } else if (m.t === 'start') {
     if (!supports(m.map, m.mode)) {
@@ -1025,7 +1034,7 @@ function onServer(m: ServerMessage) {
       return;
     }
     const reconnecting = !!lock;
-    lock = new Lockstep(m, configFor(m));
+    lock = new Lockstep(m, configFor(m, m.settings));
     owed = 0;
     show(lock.match, lock.config);
     if (!reconnecting || screen !== 'match-menu') showScreen(null);
@@ -1069,6 +1078,7 @@ if (roomCode) {
       const text = why && why !== 'Disconnected' ? why : why ? roomStatus || why : 'Connection lost. Reconnecting…';
       updateRoomStatus(text);
       $('room-controls').inert = true;
+      lobbySettings.disconnected();
       if (why) {
         $('room-controls').hidden = true;
         lock = null;
@@ -1174,7 +1184,7 @@ function draw(now: number, seconds: number) {
   }
   for (const c of cards) {
     c.button.setAttribute('aria-pressed', String(c.id === selected));
-    c.button.classList.toggle('poor', me < 0 || s.gold[me] < c.def.cost);
+    c.button.classList.toggle('poor', me < 0 || s.gold[me] < config.content.towers[c.id].cost);
   }
   if (now > messageUntil) $('message').textContent = '';
   // Flying, the cursor is the wisp. Walking, it shows where you would build: the pointed cell if in reach,

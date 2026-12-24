@@ -39,6 +39,7 @@ export class Room extends DurableObject<Env> {
       if (typeof event.data !== 'string' || event.data.length > MAX_MESSAGE) return;
       let m: ClientMessage;
       try { m = JSON.parse(event.data); } catch { return; }
+      if (!m || typeof m !== 'object' || Array.isArray(m)) return;
       if (client === null) {
         if (m.t !== 'hello' || typeof m.client !== 'string' || !/^[a-z0-9-]{8,64}$/.test(m.client)) return server.close(1008, 'Say hello first');
         const old = this.sockets.get(m.client);

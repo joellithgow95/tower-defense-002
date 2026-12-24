@@ -2,7 +2,7 @@
  * One game room's rules, with no networking: the server (worker/index.ts) feeds it messages and a clock,
  * and tests drive it directly. It never runs the game; it only orders actions and keeps the turn clock.
  */
-import { MAP_ID, type Mode, defaultChoice, isMode, modes } from '../core/config';
+import { MAP_ID, type Mode, defaultChoice, defaultMatchSettings, isMode, modes, parseMatchSettings } from '../core/config';
 import spiritContent from '../../content/spirits.json';
 import { defaultSpirits } from '../core/sim';
 import type { Action } from '../core/types';
@@ -22,6 +22,8 @@ export class RoomCore {
    */
   map: string = defaultChoice.map;
   mode: Mode = defaultChoice.mode;
+  /** Selected in the lobby, frozen for the duration of each match and retained on return to the lobby. */
+  private settings = parseMatchSettings(defaultMatchSettings);
   /** seats[p] is the client id sitting as player p, or null for a bot. */
   seats: (string | null)[] = [null, null];
   /** spirits[p] is seat p's spirit, kept when someone stands up so a bot plays it. */
@@ -48,7 +50,7 @@ export class RoomCore {
   join(client: string, rawName: string, build: string, send: (m: ServerMessage) => void): boolean {
     const known = this.people.get(client);
     if (!known && this.people.size >= MAX_PEOPLE) { send({ t: 'error', message: 'This room is full.' }); return false; }
-    if (this.build && this.build !== build && this.anyoneOnline()) {
+    if (this.build && this.build !== build && (this.phase === 'playing' || this.anyoneOnline())) {
       send({ t: 'error', message: 'This room is running a different version of the game. Refresh the page to update.' });
       return false;
     }
@@ -81,7 +83,7 @@ export class RoomCore {
 
   receive(client: string, m: ClientMessage) {
     const person = this.people.get(client);
-    if (!person) return;
+    if (!person?.online || !m || typeof m !== 'object') return;
     const isHost = client === this.host;
     if (m.t === 'name') {
       person.name = String(m.name ?? '').trim().slice(0, MAX_NAME) || person.name;
@@ -102,6 +104,10 @@ export class RoomCore {
         if (free >= 0) this.seats[free] = client;
       }
       this.spirits = this.seatSpirits();
+      this.broadcastRoom();
+    } else if (m.t === 'settings' && isHost && this.phase === 'lobby') {
+      // An invalid message leaves the room's last valid settings intact, like other lobby setup messages.
+      try { this.settings = parseMatchSettings(m.settings); } catch { return; }
       this.broadcastRoom();
     } else if (m.t === 'spirit' && this.phase === 'lobby') {
       const seat = this.seats.indexOf(client);
@@ -153,12 +159,12 @@ export class RoomCore {
     this.pending = [];
     this.fingerprints.clear();
     this.desynced = false;
-    this.broadcast(this.startMessage());
+    for (const p of this.people.values()) if (p.online) p.send(this.startMessage());
     this.broadcastRoom();
   }
 
   private startMessage(): ServerMessage {
-    return { t: 'start', map: this.map, mode: this.mode, seed: this.seed, humans: this.humans, spirits: this.seatSpirits(), actions: this.actions.filter((a) => a.tick < this.upTo), upTo: this.upTo };
+    return { t: 'start', map: this.map, mode: this.mode, settings: structuredClone(this.settings), seed: this.seed, humans: this.humans, spirits: this.seatSpirits(), actions: this.actions.filter((a) => a.tick < this.upTo), upTo: this.upTo };
   }
 
   /** One spirit per seat: the one chosen for it, or the default. */
@@ -178,7 +184,7 @@ export class RoomCore {
     for (const [id, p] of this.people) {
       if (!p.online) continue;
       const seat = this.seats.indexOf(id);
-      p.send({ t: 'room', phase: this.phase, map: this.map, mode: this.mode, seats, watching, you: seat >= 0 ? seat : null, host: id === this.host });
+      p.send({ t: 'room', phase: this.phase, map: this.map, mode: this.mode, settings: structuredClone(this.settings), seats, watching, you: seat >= 0 ? seat : null, host: id === this.host });
     }
   }
 }
