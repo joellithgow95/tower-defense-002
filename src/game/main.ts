@@ -246,6 +246,8 @@ function show(next: Match, nextConfig: Config, nextTheme: ModelTheme = themeFor(
   holdingWheel = padHolding = wheelHinted = false;
   buildCards();
   showKit();
+  $('embodiment-controls').hidden = local || !config.embodiment;
+  $('avatar-ability').hidden = local || config.embodiment?.ability !== 'ignite';
   $('garrison-controls').hidden = local || !config.garrisons?.localDefenders;
   cursor = { x: home % width, y: Math.floor(home / width) };
   if (controllerActive) hover = cursor;
@@ -299,6 +301,8 @@ function bodyCell(p: Player): Cell {
   return { x: Math.round(sp.x / CELL), y: Math.round(sp.y / CELL) };
 }
 const walking = (p: Player = me) => p >= 0 && spiritModes[p] === 'walk';
+const embodied = (p: Player = me) => p >= 0 && spiritModes[p] === 'embodied';
+const movingBody = (p: Player = me) => p >= 0 && (spiritModes[p] === 'walk' || spiritModes[p] === 'embodied');
 
 /** Only your spirit's towers get a card, numbered 1, 2, 3 in order. */
 function showKit() {
@@ -467,6 +471,8 @@ function setLocal(active: boolean) {
   document.body.classList.toggle('local', local);
   $('controller-open').textContent = local ? 'Player 1 controller settings' : 'Controller settings';
   for (const id of ['cards', 'launch', 'sell']) $(id).hidden = local;
+  $('embodiment-controls').hidden = local || !config.embodiment;
+  $('avatar-ability').hidden = local || config.embodiment?.ability !== 'ignite';
   $('garrison-controls').hidden = local || !config.garrisons?.localDefenders;
   if (!local) {
     controllers.reset(0);
@@ -602,6 +608,29 @@ function assaultGarrison() {
   if (me < 0 || paused || target < 0 || !config.garrisons?.localDefenders) return;
   act({ type: 'garrison-order', player: me, order: 'assault', target });
 }
+function toggleEmbodied() {
+  if (me < 0 || paused || !config.embodiment || !alive(match.state, me) || match.state.winner !== null) return;
+  const next: SpiritMode = embodied() ? 'walk' : 'embodied';
+  if (next === 'embodied' && match.state.spirits[me]?.avatar?.status === 'dead') {
+    act({ type: 'spirit-mode', player: me, mode: 'embodied' });
+    return;
+  }
+  holdingWheel = padHolding = false;
+  spiritModes[me] = next;
+  act({ type: 'spirit-mode', player: me, mode: next });
+  sentHeld = { ...STILL };
+  mouseWalk = null;
+  mouseHeld = { ...STILL };
+  syncHeld();
+}
+function avatarAttack() {
+  if (me < 0 || paused || !config.embodiment || !alive(match.state, me) || match.state.winner !== null) return;
+  act({ type: 'avatar-attack', player: me });
+}
+function avatarAbility() {
+  if (me < 0 || paused || !config.embodiment?.ability || !alive(match.state, me) || match.state.winner !== null) return;
+  act({ type: 'avatar-ability', player: me });
+}
 const cellIndex = (c: Cell) => c.y * match.state.width + c.x;
 /** Walking, you build within reach: on the pointed cell if it is in reach, else where you stand. */
 function walkBuildCell(p: Player, pointed: Cell | null): Cell {
@@ -668,7 +697,7 @@ function heldNow(): Dir {
 /** Send your walking direction, only when it changes: a held key costs one action, not one per tick. */
 function syncHeld() {
   // While the hold key is down the body stays at the wheel; walking starts again when you let go.
-  if (me < 0 || !walking() || paused || !alive(match.state, me) || holdingWheel) return;
+  if (me < 0 || !movingBody() || paused || !alive(match.state, me) || holdingWheel) return;
   const held = heldNow();
   if (held.x === sentHeld.x && held.y === sentHeld.y) return;
   sentHeld = held;
@@ -702,6 +731,9 @@ function togglePause() {
 $('pause').onclick = togglePause;
 $('sell').onclick = () => say('Point at one of your buildings and press X.');
 $('launch').onclick = launch;
+$('embody-toggle').onclick = toggleEmbodied;
+$('avatar-attack').onclick = avatarAttack;
+$('avatar-ability').onclick = avatarAbility;
 $('garrison-rally').onclick = rallyGarrison;
 $('garrison-recall').onclick = recallGarrison;
 $('garrison-assault').onclick = assaultGarrison;
@@ -722,11 +754,18 @@ function point(e: PointerEvent) {
  * within reach, and if not, returns false so the press walks you toward the pointer instead.
  */
 function buildOrAim(): boolean {
-  if (local || !hover || paused) return true;
-  const castle = match.state.bases.indexOf(cellIndex(hover));
-  if (castle >= 0 && foes(match.state).includes(castle)) target = castle;
-  else if (walking() && !inReach(match.state, config, me, cellIndex(hover))) return false;
-  else build();
+  if (local || paused) return true;
+  if (hover) {
+    const castle = match.state.bases.indexOf(cellIndex(hover));
+    if (castle >= 0 && foes(match.state).includes(castle)) {
+      target = castle;
+      return true;
+    }
+  }
+  if (embodied()) return false;
+  if (!hover) return true;
+  if (walking() && !inReach(match.state, config, me, cellIndex(hover))) return false;
+  build();
   return true;
 }
 
@@ -735,8 +774,9 @@ function steerByMouse() {
   if (!mouseWalk || me < 0) return;
   const to = view.boardAt(mouseWalk.x, mouseWalk.y), sp = match.state.spirits[me];
   let held = { ...STILL };
-  if (to && walking()) {
-    const dx = to.x - sp.x / CELL, dy = to.y - sp.y / CELL;
+  if (to && movingBody()) {
+    const pos = embodied() && sp.avatar ? sp.avatar : sp;
+    const dx = to.x - pos.x / CELL, dy = to.y - pos.y / CELL;
     // An axis counts once it is at least ~0.4 of the other (22.5°), and a quarter-cell from the pointer is close enough.
     if (Math.hypot(dx, dy) > 0.25) {
       held = { x: Math.abs(dx) >= 0.414 * Math.abs(dy) ? Math.sign(dx) : 0, y: Math.abs(dy) >= 0.414 * Math.abs(dx) ? Math.sign(dy) : 0 };
@@ -764,7 +804,7 @@ canvas.addEventListener('pointerdown', (e) => {
   point(e);
   // Left builds or aims; a left press out of reach, or holding the right button, walks.
   const walks = e.button === 2 || (e.button === 0 && !buildOrAim());
-  if (walks && !local && walking() && !paused) {
+  if (walks && !local && movingBody() && !paused) {
     mouseWalk = { x: e.clientX, y: e.clientY };
     try { canvas.setPointerCapture(e.pointerId); } catch { /* keep walking without capture */ }
     steerByMouse();
@@ -799,7 +839,12 @@ addEventListener('keydown', (e) => {
     syncHeld();
     return;
   }
-  if (key === 'f' && !e.repeat) startHold();
+  if (key === 'v' && !e.repeat && config.embodiment) toggleEmbodied();
+  if (key === 'f' && !e.repeat) {
+    if (config.embodiment && (embodied() || !(config.map.machines ?? []).length)) avatarAttack();
+    else startHold();
+  }
+  if (key === 'g' && !e.repeat && config.embodiment?.ability) avatarAbility();
   if (key === 'q' && !e.repeat) toggleMode();
   if (key === 'e' && !e.repeat && walking() && !paused) act({ type: 'build', player: me, tower: selected, ...walkBuildCell(me, hover) });
   if (key === 'x') sell();
@@ -838,7 +883,24 @@ function winText(winner: number | 'draw') {
 function react(events: GameEvent[], wasAlive: boolean) {
   view.show(events);
   const why = reasons();
-  for (const e of events) if (e.type === 'refused' && human(e.action.player)) say(local ? `${name(e.action.player)} · ${why[e.reason]}` : why[e.reason]);
+  for (const e of events) {
+    if (e.type !== 'refused' || !human(e.action.player)) continue;
+    say(local ? `${name(e.action.player)} · ${why[e.reason]}` : why[e.reason]);
+    if (!local && e.action.player === me && e.action.type === 'spirit-mode') {
+      spiritModes[me] = match.state.spirits[me].mode;
+    }
+  }
+  for (const e of events) {
+    if (e.type === 'avatar-death' && !local && e.player === me) {
+      spiritModes[me] = match.state.spirits[me].mode;
+      sentHeld = { ...STILL };
+      mouseWalk = null;
+      mouseHeld = { ...STILL };
+      say('Your avatar fell! Recovering at your castle.', 3);
+    } else if (e.type === 'avatar-respawn' && !local && e.player === me) {
+      say('Your avatar respawned at your castle. Press V to embody.', 3);
+    }
+  }
   for (const e of events) {
     if (e.type !== 'garrison-order' || !human(e.player)) continue;
     const troopsWord = `${e.count} defender${e.count === 1 ? '' : 's'}`;
@@ -924,7 +986,7 @@ function readController(now: number) {
   if (padHolding && !input.down.includes(bindings.hold)) { padHolding = false; endHold(); }
   if (input.held.x !== padHeld.x || input.held.y !== padHeld.y) {
     padHeld = input.held;
-    if (walking()) { controllerActive = true; syncHeld(); }
+    if (movingBody()) { controllerActive = true; syncHeld(); }
   }
   if (!input.move && !input.pressed.some((button) => Object.values(bindings).includes(button))) return;
   if (!controllerActive && hover) cursor = hover;
@@ -1327,7 +1389,45 @@ function caughtUp() {
   const sp = match.state.spirits[me];
   spiritModes[me] = sp.mode;
   sentHeld = { x: sp.dx, y: sp.dy };
-  if (sp.mode === 'walk') syncHeld();
+  if (sp.mode === 'walk' || sp.mode === 'embodied') syncHeld();
+}
+
+function drawEmbodimentControls(s: State) {
+  if (local || !config.embodiment) return;
+  const toggleBtn = $('embody-toggle') as HTMLButtonElement;
+  const attackBtn = $('avatar-attack') as HTMLButtonElement;
+  const abilityBtn = $('avatar-ability') as HTMLButtonElement;
+  const sp = me >= 0 ? s.spirits[me] : undefined;
+  const av = sp?.avatar;
+  const canAct = me >= 0 && alive(s, me) && s.winner === null && !!av;
+  if (!canAct || !av || !sp) {
+    toggleBtn.disabled = attackBtn.disabled = abilityBtn.disabled = true;
+    toggleBtn.setAttribute('aria-pressed', 'false');
+    return;
+  }
+  if (av.status === 'dead') {
+    const secs = Math.max(1, Math.ceil(av.respawnTimer / TICKS_PER_SECOND));
+    const label = `Respawn ${secs}s`;
+    if (toggleBtn.dataset.state !== label) {
+      toggleBtn.dataset.state = label;
+      toggleBtn.textContent = label;
+    }
+    toggleBtn.disabled = true;
+    toggleBtn.setAttribute('aria-pressed', 'false');
+    attackBtn.disabled = true;
+    abilityBtn.disabled = true;
+    return;
+  }
+  const isEmbodied = sp.mode === 'embodied' && av.status === 'active';
+  const stateKey = isEmbodied ? 'spirit' : 'embody';
+  if (toggleBtn.dataset.state !== stateKey) {
+    toggleBtn.dataset.state = stateKey;
+    toggleBtn.replaceChildren(isEmbodied ? 'Spirit ' : 'Embody ', Object.assign(document.createElement('kbd'), { textContent: 'V' }));
+  }
+  toggleBtn.disabled = false;
+  toggleBtn.setAttribute('aria-pressed', String(isEmbodied));
+  attackBtn.disabled = !isEmbodied || av.attackCooldown > 0;
+  abilityBtn.disabled = !isEmbodied || av.abilityCooldown > 0;
 }
 
 function draw(now: number, seconds: number) {
@@ -1339,19 +1439,27 @@ function draw(now: number, seconds: number) {
       continue;
     }
     const gold = p === me ? ` · ● ${s.gold[p]} gold` : '';
-    const spirit = `${spiritLabel(p)}${s.spirits[p].mode === 'cursor' ? ' (flying)' : ''}`;
-    text.textContent = alive(s, p) ? `${spirit} · ♥ ${s.baseHealth[p]}${gold} · ⚔ ${armyText(s.garrison[p])}` : 'fallen';
+    const modeLabel = s.spirits[p].mode === 'cursor' ? ' (flying)' : s.spirits[p].mode === 'embodied' ? ' (embodied)' : '';
+    const spirit = `${spiritLabel(p)}${modeLabel}`;
+    const av = config.embodiment ? s.spirits[p].avatar : undefined;
+    const avatarStatus = av
+      ? av.status === 'dead'
+        ? ` · Respawn ${Math.max(1, Math.ceil(av.respawnTimer / TICKS_PER_SECOND))}s`
+        : ` · Avatar ${av.hp}/${config.embodiment!.maxHealth}`
+      : '';
+    text.textContent = alive(s, p) ? `${spirit} · ♥ ${s.baseHealth[p]}${gold} · ⚔ ${armyText(s.garrison[p])}${avatarStatus}` : 'fallen';
     el.classList.toggle('target', p === target);
     el.classList.toggle('fallen', !alive(s, p));
   }
+  drawEmbodimentControls(s);
   for (const c of cards) {
     c.button.setAttribute('aria-pressed', String(c.id === selected));
     c.button.classList.toggle('poor', me < 0 || s.gold[me] < config.content.towers[c.id].cost);
   }
   if (now > messageUntil) $('message').textContent = '';
   // Flying, the cursor is the wisp. Walking, it shows where you would build: the pointed cell if in reach,
-  // or with a controller, where you stand.
-  const aimCell = me < 0 || !alive(s, me) ? null
+  // or with a controller, where you stand. Embodied mode hides build/sell hover highlights.
+  const aimCell = me < 0 || !alive(s, me) || embodied() ? null
     : !walking() ? hover
       : controllerActive ? bodyCell(me)
         : hover && inReach(s, config, me, cellIndex(hover)) ? hover : null;
@@ -1365,7 +1473,7 @@ function draw(now: number, seconds: number) {
   }
   const locals: LocalSpirit[] = screen ? [] : local
     ? seats.flatMap((seat, player) => (human(player) ? [{ player, wisp: walking(player) ? null : seat.cursor }] : []))
-    : me >= 0 ? [{ player: me, wisp: walking() ? null : aimCell }] : [];
+    : me >= 0 ? [{ player: me, wisp: movingBody() ? null : aimCell }] : [];
   view.draw(s, config, seconds, screen || local || me < 0 ? null : me, locals);
 }
 function drawLocalSeat(p: Player, el: HTMLElement, text: HTMLElement) {
